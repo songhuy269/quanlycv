@@ -2,7 +2,7 @@
 
 Ứng dụng chạy trực tiếp trên Windows 10/11, **không cần trình duyệt, không cần cài đặt**.
 
-**Tải về:** [Releases](https://github.com/songhuy269/quanlycv/releases/latest) → `QuanLyCongViec.exe`
+**Tải về:** [Releases](https://github.com/songhuy269/quanlycv/releases/latest) → `QuanLyCongViec_App.zip` (giải nén, chạy `QuanLyCongViec_App.exe`)
 
 ## Sử dụng
 - Đặt `QuanLyCongViec.exe` vào một thư mục riêng (vd `D:\QuanLyCongViec\`) rồi nháy đúp.

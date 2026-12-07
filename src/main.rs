@@ -1498,5 +1498,13 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_title("Quản lý công việc").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 600.0]).with_maximized(true).with_icon(icon),
         ..Default::default()
     };
-    eframe::run_native("Quản lý công việc", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    let r = eframe::run_native("Quản lý công việc", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));
+    if let Err(e) = &r {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Quản lý công việc - lỗi khởi động")
+            .set_description(format!("Không mở được cửa sổ ứng dụng:\n{e}\n\nHãy cập nhật driver card màn hình rồi thử lại."))
+            .show();
+    }
+    r
 }

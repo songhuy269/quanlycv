@@ -14,13 +14,19 @@ jobs:
       - run: cargo build --release
       - run: |
           mkdir QuanLyCongViec
-          copy target\release\quanly-congviec.exe QuanLyCongViec\QuanLyCongViec.exe
+          copy target\release\quanly-congviec.exe QuanLyCongViec\QuanLyCongViec_App.exe
           copy README.md QuanLyCongViec\HUONG_DAN.md
-          Compress-Archive QuanLyCongViec QuanLyCongViec-Windows.zip
+          Compress-Archive QuanLyCongViec QuanLyCongViec_App.zip
       - uses: actions/upload-artifact@v4
         with:
           name: QuanLyCongViec-Windows
           path: QuanLyCongViec/
+      - name: Xoa file cu trong release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for a in QuanLyCongViec.exe QuanLyCongViec-Windows.zip; do gh release delete-asset latest "$a" -y -R ${{ github.repository }} || true; done
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
@@ -28,5 +34,5 @@ jobs:
           prerelease: false
           make_latest: true
           files: |
-            QuanLyCongViec-Windows.zip
-            QuanLyCongViec/QuanLyCongViec.exe
+            QuanLyCongViec_App.zip
+            QuanLyCongViec/QuanLyCongViec_App.exe
