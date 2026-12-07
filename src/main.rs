@@ -1509,7 +1509,9 @@ fn main() -> eframe::Result {
         }
         egui::IconData { rgba: px, width: 32, height: 32 }
     };
+    log("Mở cửa sổ (OpenGL)");
     let opts = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default().with_title("Quản lý công việc").with_inner_size([1440.0, 880.0]).with_min_inner_size([1000.0, 600.0]).with_maximized(true).with_icon(icon),
         ..Default::default()
     };
