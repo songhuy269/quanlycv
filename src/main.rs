@@ -195,6 +195,124 @@ impl App {
             .clone()
     }
 
+    fn texture_at(&mut self, ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
+        let key = path.to_string_lossy().to_string();
+        self.tex
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let img = image::open(path).ok()?.thumbnail(240, 240).to_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+                Some(ctx.load_texture(key, ci, Default::default()))
+            })
+            .clone()
+    }
+    /// Phần "Kết quả công việc" trong hộp thoại đầu việc
+    fn result_ui(&mut self, ui: &mut egui::Ui, it: &mut Item, dir: &std::path::Path, pasted: Vec<std::sync::Arc<egui::ColorImage>>, dropped: Vec<std::path::PathBuf>) {
+        let ctx = ui.ctx().clone();
+        let stamp = || chrono::Local::now().format("%Y%m%d_%H%M%S%3f").to_string();
+        let save_img = |img: &egui::ColorImage| -> Option<String> {
+            let _ = std::fs::create_dir_all(dir);
+            let [w, h] = img.size();
+            let raw: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            let buf = image::RgbaImage::from_raw(w as u32, h as u32, raw)?;
+            let name = format!("anh_ket_qua_{}.png", stamp());
+            buf.save(dir.join(&name)).ok()?;
+            Some(name)
+        };
+        let copy_in = |src: &std::path::Path| copy_into(dir, src);
+        for img in pasted {
+            if let Some(n) = save_img(&img) { it.result_imgs.push(n); }
+        }
+        for f in dropped {
+            let is_img = f.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "bmp", "gif", "webp"].contains(&e.to_lowercase().as_str()));
+            if let Some(n) = copy_in(&f) {
+                if is_img { it.result_imgs.push(n); } else if !it.result_files.contains(&n) { it.result_files.push(n); }
+            }
+        }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Kết quả công việc").font(fb(15.5)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Mở thư mục kết quả").on_hover_text(dir.display().to_string()).clicked() {
+                    let _ = std::fs::create_dir_all(dir);
+                    open_path(dir);
+                }
+            });
+        });
+        ui.add(egui::TextEdit::multiline(&mut it.result).desired_rows(3).desired_width(f32::INFINITY)
+            .hint_text("Nội dung kết quả: đã làm gì, số liệu, vướng mắc…"));
+        // ảnh
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("Hình ảnh ({})", it.result_imgs.len())).color(MUT));
+            if ui.button("Dán ảnh (Ctrl+V)").clicked() {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    match cb.get_image() {
+                        Ok(im) => {
+                            let ci = egui::ColorImage::from_rgba_unmultiplied([im.width, im.height], &im.bytes);
+                            if let Some(n) = save_img(&ci) { it.result_imgs.push(n); }
+                        }
+                        Err(_) => self.msg = Some(("Bộ nhớ tạm không có ảnh — hãy chụp màn hình hoặc Copy ảnh trước".into(), self.now + 3.0)),
+                    }
+                }
+            }
+            if ui.button("Chọn ảnh…").clicked() {
+                if let Some(fs) = rfd::FileDialog::new().add_filter("Ảnh", &["png", "jpg", "jpeg", "bmp", "gif", "webp"]).pick_files() {
+                    for f in fs { if let Some(n) = copy_in(&f) { it.result_imgs.push(n); } }
+                }
+            }
+        });
+        let mut rm_img = None;
+        ui.horizontal_wrapped(|ui| {
+            for (k, n) in it.result_imgs.iter().enumerate() {
+                let path = dir.join(n);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(120.0, 90.0), Sense::click());
+                let p = ui.painter_at(r);
+                p.rect_filled(r, 6.0, Color32::from_rgb(240, 242, 245));
+                if let Some(t) = self.texture_at(&ctx, &path) {
+                    let sz = t.size_vec2();
+                    let k2 = (r.width() / sz.x).min(r.height() / sz.y);
+                    let ir = Rect::from_center_size(r.center(), sz * k2);
+                    p.image(t.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    p.text(r.center(), Align2::CENTER_CENTER, "(thiếu ảnh)", fp(12.0), MUT);
+                }
+                p.rect_stroke(r, 6.0, Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, if resp.hovered() { PRI } else { LINE }), StrokeKind::Inside);
+                let xr = Rect::from_min_size(Pos2::new(r.max.x - 22.0, r.min.y + 2.0), Vec2::splat(20.0));
+                let xresp = ui.interact(xr, Id::new(("rmimg", k, n.as_str())), Sense::click());
+                p.rect_filled(xr, 10.0, Color32::from_black_alpha(if xresp.hovered() { 200 } else { 120 }));
+                p.text(xr.center(), Align2::CENTER_CENTER, "x", fb(12.0), Color32::WHITE);
+                if xresp.clicked() { rm_img = Some(k); } else if resp.on_hover_text(format!("{n}\nBấm để mở ảnh")).clicked() { open_path(&path); }
+            }
+        });
+        if let Some(k) = rm_img { it.result_imgs.remove(k); }
+        // file
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("File kết quả ({})", it.result_files.len())).color(MUT));
+            ui.label(egui::RichText::new("(kéo thả file vào cửa sổ cũng được)").color(MUT).size(12.0));
+            if ui.button("Đính kèm file…").clicked() {
+                if let Some(fs) = rfd::FileDialog::new().pick_files() {
+                    for f in fs { if let Some(n) = copy_in(&f) { if !it.result_files.contains(&n) { it.result_files.push(n); } } }
+                }
+            }
+        });
+        let mut rm_file = None;
+        for (k, n) in it.result_files.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let path = dir.join(n);
+                let exists = path.exists();
+                if ui.link(egui::RichText::new(n).color(if exists { PRI } else { MUT })).on_hover_text(if exists { "Bấm để mở file" } else { "Không tìm thấy file trong thư mục kết quả" }).clicked() && exists {
+                    open_path(&path);
+                }
+                if ui.small_button("x").on_hover_text("Bỏ khỏi danh sách (file vẫn còn trong thư mục)").clicked() { rm_file = Some(k); }
+            });
+        }
+        if let Some(k) = rm_file { it.result_files.remove(k); }
+        ui.label(egui::RichText::new(format!("Ảnh và file được lưu tại: {}", dir.display())).color(MUT).size(12.0));
+    }
+
     // ================= Áp dụng hành động =================
     fn apply(&mut self) {
         let mut todo = std::mem::take(&mut self.acts);
@@ -325,7 +443,7 @@ impl App {
                     None => {
                         let nid = self.d.nid();
                         let p = self.d.projects.iter_mut().find(|p| p.id == pid).unwrap();
-                        p.sections.push(Section { id: nid, title: src_title.clone(), kind, items: vec![] });
+                        p.sections.push(Section { id: nid, title: src_title.clone(), kind, items: vec![], files: vec![] });
                         (nid, None)
                     }
                 }
@@ -1047,6 +1165,10 @@ impl App {
             });
         });
         ui.add_space(4.0);
+        if s.kind == Kind::List {
+            self.section_files(ui, &p, &s);
+            ui.add_space(6.0);
+        }
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             if s.kind == Kind::Swatch {
                 ui.horizontal_wrapped(|ui| {
@@ -1126,6 +1248,7 @@ impl App {
                         for k in &keys {
                             ui.label(egui::RichText::new(k).font(fb(13.5)));
                         }
+                        ui.label(egui::RichText::new("Kết quả").font(fb(13.5)));
                         ui.label(egui::RichText::new("Ghi chú").font(fb(13.5)));
                         ui.end_row();
                         let td = today();
@@ -1171,6 +1294,14 @@ impl App {
                             ui.add(egui::ProgressBar::new(i.pct() / 100.0).desired_width(110.0).text(format!("{:.0}%", i.pct())));
                             for k in &keys {
                                 ui.label(i.fields.iter().find(|f| &f.k == k).map(|f| f.v.clone()).unwrap_or_default());
+                            }
+                            {
+                                let mut parts = vec![];
+                                if !i.result.trim().is_empty() { parts.push("có nội dung".to_string()); }
+                                if !i.result_imgs.is_empty() { parts.push(format!("{} ảnh", i.result_imgs.len())); }
+                                if !i.result_files.is_empty() { parts.push(format!("{} file", i.result_files.len())); }
+                                let tip = if i.result.trim().is_empty() { "Bấm tên đầu việc để cập nhật kết quả".to_string() } else { i.result.clone() };
+                                ui.label(egui::RichText::new(if parts.is_empty() { "—".into() } else { parts.join(", ") }).color(if parts.is_empty() { MUT } else { c(Status::Done.color()) })).on_hover_text(tip);
                             }
                             ui.label(&i.note);
                             ui.end_row();
@@ -1302,6 +1433,61 @@ impl App {
             });
         });
     }
+    /// Khu "Bản vẽ / file hoàn thiện" của một hạng mục
+    fn section_files(&mut self, ui: &mut egui::Ui, p: &Project, s: &Section) {
+        let dir = result_dir(&p.name).join(safe_name(&s.title));
+        let mut add: Vec<std::path::PathBuf> = vec![];
+        if self.edit.is_none() {
+            add.extend(ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()));
+        }
+        let mut rm = None;
+        egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("Bản vẽ / file hoàn thiện ({})", s.files.len())).font(fb(14.5)));
+                if ui.button("Tải file lên…").clicked() {
+                    if let Some(fs) = rfd::FileDialog::new().pick_files() { add.extend(fs); }
+                }
+                if ui.button("Mở thư mục").on_hover_text(dir.display().to_string()).clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_path(&dir);
+                }
+                ui.label(egui::RichText::new("hoặc kéo thả file từ Explorer vào cửa sổ").color(MUT).size(12.5));
+            });
+            if !s.files.is_empty() {
+                ui.add_space(4.0);
+                egui::Grid::new(("secf", s.id)).spacing([16.0, 4.0]).show(ui, |ui| {
+                    for (k, n) in s.files.iter().enumerate() {
+                        let path = dir.join(n);
+                        let meta = std::fs::metadata(&path).ok();
+                        if ui.link(egui::RichText::new(n).color(if meta.is_some() { PRI } else { MUT })).on_hover_text("Bấm để mở file").clicked() && meta.is_some() {
+                            open_path(&path);
+                        }
+                        match &meta {
+                            Some(m) => {
+                                let kb = m.len() as f64 / 1024.0;
+                                ui.label(egui::RichText::new(if kb > 1024.0 { format!("{:.1} MB", kb / 1024.0) } else { format!("{kb:.0} KB") }).color(MUT));
+                                let when = m.modified().ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default();
+                                ui.label(egui::RichText::new(when).color(MUT));
+                            }
+                            None => { ui.label(egui::RichText::new("không tìm thấy file").color(Color32::from_rgb(217, 48, 37))); ui.label(""); }
+                        }
+                        if ui.small_button("x").on_hover_text("Bỏ khỏi danh sách (file vẫn còn trong thư mục)").clicked() { rm = Some(k); }
+                        ui.end_row();
+                    }
+                });
+            }
+        });
+        if add.is_empty() && rm.is_none() { return; }
+        if let Some(sec) = self.d.projects.iter_mut().flat_map(|p| p.sections.iter_mut()).find(|x| x.id == s.id) {
+            for f in add {
+                if let Some(n) = copy_into(&dir, &f) {
+                    if !sec.files.contains(&n) { sec.files.push(n); }
+                }
+            }
+            if let Some(k) = rm { if k < sec.files.len() { sec.files.remove(k); } }
+            self.dirty = true;
+        }
+    }
     fn quick_add(&mut self, p: &Project) {
         let Some(sec) = p.sections.iter().find(|s| s.kind == Kind::List) else { return };
         let it = Item { start: Some(today()), end: Some(today() + Duration::days(3)), ..Default::default() };
@@ -1401,6 +1587,14 @@ impl App {
         let to_cal = false;
         let people: Vec<(u64, String)> = self.d.people.iter().map(|p| (p.id, p.name.clone())).collect();
         let projs: Vec<(u64, String)> = self.d.projects.iter().map(|p| (p.id, p.name.clone())).collect();
+        let res_dir: Option<std::path::PathBuf> = match &ed {
+            Edit::Item { sec, kind: Kind::List, .. } => self.d.projects.iter().find(|p| p.sections.iter().any(|s| s.id == *sec)).map(|p| result_dir(&p.name)),
+            _ => None,
+        };
+        let pasted: Vec<std::sync::Arc<egui::ColorImage>> = if res_dir.is_some() {
+            ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::PasteImage(im) = e { Some(im.clone()) } else { None }).collect())
+        } else { vec![] };
+        let dropped: Vec<std::path::PathBuf> = if res_dir.is_some() { ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()) } else { vec![] };
         let cur_secs: Vec<(u64, String)> = self.d.project(self.cur_proj).map(|p| p.sections.iter().filter(|s| s.kind == Kind::List).map(|s| (s.id, s.title.clone())).collect()).unwrap_or_default();
         let is_new = matches!(&ed, Edit::Task { new: true, .. } | Edit::Item { new: true, .. } | Edit::Project { new: true, .. } | Edit::Person { new: true, .. } | Edit::Section { new: true, .. });
 
@@ -1525,6 +1719,9 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Phụ trách (tích chọn được nhiều người)").color(MUT));
                         people_picker(ui, "ia", &mut it.assignees, &people);
+                        if let Some(dir) = &res_dir {
+                            self.result_ui(ui, it, dir, pasted.clone(), dropped.clone());
+                        }
                     }
                     _ => {}
                 }
@@ -2033,6 +2230,14 @@ impl eframe::App for App {
             }
         }
         self.drops.clear();
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let r = ctx.content_rect();
+            let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("dropov")));
+            lp.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(26, 115, 232, 40));
+            lp.rect_stroke(r.shrink(8.0), 10.0, Stroke::new(3.0, PRI), StrokeKind::Inside);
+            let txt = if self.edit.is_some() { "Thả file để đính kèm vào kết quả công việc" } else { "Thả file để tải lên hạng mục đang mở" };
+            lp.text(r.center(), Align2::CENTER_CENTER, txt, fb(22.0), PRI);
+        }
         // thông báo nổi ở cuối màn hình
         if let Some((m, until)) = self.msg.clone() {
             if self.now < until {

@@ -67,6 +67,10 @@ pub struct Item {
     pub assignees: Vec<u64>,
     pub start_min: Option<u32>, // giờ bắt đầu mỗi ngày (nếu có) → hiện trên Lịch theo giờ
     pub hours: f32,             // số giờ mỗi ngày
+    // kết quả công việc
+    pub result: String,
+    pub result_imgs: Vec<String>,  // tên file ảnh trong thư mục kết quả của dự án
+    pub result_files: Vec<String>, // tên file đính kèm trong thư mục kết quả của dự án
     pub start: Option<NaiveDate>,
     pub end: Option<NaiveDate>,
     pub status: Status,
@@ -100,6 +104,7 @@ pub struct Section {
     pub title: String,
     pub kind: Kind,
     pub items: Vec<Item>,
+    pub files: Vec<String>, // bản vẽ / file hoàn thiện của hạng mục (trong thư mục dự án/<tên hạng mục>)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -189,7 +194,7 @@ impl Data {
     pub fn default_sections(&mut self) -> Vec<Section> {
         [("Bản vẽ shop", Kind::List), ("Bóc BOQ khối lượng", Kind::List), ("Mẫu vật liệu / mẫu màu", Kind::Swatch), ("Bản vẽ sản xuất", Kind::List)]
             .into_iter()
-            .map(|(t, k)| Section { id: self.nid(), title: t.into(), kind: k, items: vec![] })
+            .map(|(t, k)| Section { id: self.nid(), title: t.into(), kind: k, items: vec![], files: vec![] })
             .collect()
     }
 
@@ -259,6 +264,56 @@ pub fn data_dir() -> PathBuf {
 pub fn data_file() -> PathBuf {
     data_dir().join("du_lieu_congviec.json")
 }
+/// Mã dự án lấy từ tên (vd "DA2026067 - Nan Alu" → "DA2026067"); không có mã thì dùng cả tên.
+pub fn project_code(name: &str) -> String {
+    let up: Vec<char> = name.chars().collect();
+    for i in 0..up.len().saturating_sub(2) {
+        if up[i].eq_ignore_ascii_case(&'D') && up[i + 1].eq_ignore_ascii_case(&'A') && up[i + 2].is_ascii_digit() {
+            let mut s = String::from("DA");
+            for c in &up[i + 2..] {
+                if c.is_ascii_digit() { s.push(*c); } else { break; }
+            }
+            return s;
+        }
+    }
+    let clean: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    if clean.is_empty() { "Du_an".into() } else { clean }
+}
+pub fn safe_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    if clean.is_empty() { "Khac".into() } else { clean }
+}
+/// Chép file vào thư mục; trùng tên thì thêm (2), (3)… Trả về tên file trong thư mục.
+pub fn copy_into(dir: &std::path::Path, src: &std::path::Path) -> Option<String> {
+    let _ = std::fs::create_dir_all(dir);
+    let fname = src.file_name()?.to_string_lossy().to_string();
+    let (stem, ext) = match fname.rsplit_once('.') { Some((a, b)) => (a.to_string(), format!(".{b}")), None => (fname.clone(), String::new()) };
+    let mut name = fname.clone();
+    let mut k = 2;
+    while dir.join(&name).exists() {
+        if dir.join(&name).canonicalize().ok() == src.canonicalize().ok() { return Some(name); }
+        name = format!("{stem} ({k}){ext}");
+        k += 1;
+    }
+    std::fs::copy(src, dir.join(&name)).ok()?;
+    Some(name)
+}
+/// Thư mục kết quả của dự án, nằm trong thư mục ứng dụng.
+pub fn result_dir(project_name: &str) -> PathBuf {
+    data_dir().join(project_code(project_name))
+}
+pub fn open_path(p: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(p).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+    }
+}
 pub fn img_dir() -> PathBuf {
     data_dir().join("anh_mau")
 }
@@ -285,3 +340,14 @@ pub fn save(d: &Data) -> std::io::Result<()> {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ma_du_an() {
+        assert_eq!(super::project_code("DA2026067 - Nan Alu SVĐ"), "DA2026067");
+        assert_eq!(super::project_code("DA2026071 — Art Lô CT01"), "DA2026071");
+        assert_eq!(super::project_code("Trường Kiến Trúc"), "Trường Kiến Trúc");
+        assert_eq!(super::project_code("Dự án: A/B"), "Dự án_ A_B");
+    }
+}
