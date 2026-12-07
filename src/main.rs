@@ -1604,6 +1604,24 @@ impl App {
         }
     }
 
+    fn do_checklist(&mut self, ctx: &egui::Context, pdf: bool) {
+        let n = export::samples(&self.d).len();
+        if n == 0 {
+            self.toast(ctx, "Chưa có mẫu nào trong các hạng mục dạng ô mẫu");
+            return;
+        }
+        let (ext, name) = if pdf { ("pdf", "Checklist_Mau.pdf") } else { ("xlsx", "Checklist_Mau.xlsx") };
+        let Some(path) = rfd::FileDialog::new().add_filter(ext.to_uppercase(), &[ext]).set_file_name(name).save_file() else { return };
+        let r = if pdf { export::checklist_pdf(&self.d, &path) } else { export::checklist_excel(&self.d, &path) };
+        match r {
+            Ok(_) => {
+                self.toast(ctx, format!("Đã xuất {n} mẫu: {}", path.display()));
+                #[cfg(windows)]
+                { let _ = std::process::Command::new("explorer").arg(&path).spawn(); }
+            }
+            Err(e) => self.toast(ctx, format!("Lỗi xuất file: {e}")),
+        }
+    }
     fn do_export(&mut self, ctx: &egui::Context, pdf: bool) {
         let (ext, name) = if pdf { ("pdf", "BaoCao_CongViec.pdf") } else { ("xlsx", "BaoCao_CongViec.xlsx") };
         let Some(path) = rfd::FileDialog::new().add_filter(ext.to_uppercase(), &[ext]).set_file_name(name).save_file() else { return };
@@ -1806,6 +1824,11 @@ impl eframe::App for App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Xuất PDF").clicked() { self.do_export(ctx, true); }
+                    ui.menu_button("Checklist mẫu", |ui| {
+                        ui.label(egui::RichText::new("Tất cả mẫu màu / vật liệu / đèn của các dự án").color(MUT));
+                        if ui.button("Xuất Excel (có ô tích mua hàng, họa sĩ)").clicked() { ui.close(); self.do_checklist(ctx, false); }
+                        if ui.button("Xuất PDF (in / gửi)").clicked() { ui.close(); self.do_checklist(ctx, true); }
+                    });
                     if ui.button("Xuất Excel").clicked() { self.do_export(ctx, false); }
                     let now = ctx.input(|i| i.time);
                     if let Some((m, until)) = &self.msg {
@@ -1830,9 +1853,9 @@ impl eframe::App for App {
                         let pa = ui.painter();
                         if on { pa.rect_filled(r, 6.0, PRI2); } else if resp.hovered() { pa.rect_filled(r, 6.0, Color32::from_rgb(241, 243, 244)); }
                         pa.circle_filled(r.left_center() + Vec2::new(12.0, 0.0), 5.0, c(p.color));
-                        let pct = pa.text(r.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, format!("{:.0}%", p.progress()), fp(12.0), MUT);
-                        pa.with_clip_rect(Rect::from_min_max(r.min, Pos2::new(pct.min.x - 4.0, r.max.y)))
+                        pa.with_clip_rect(Rect::from_min_max(r.min, Pos2::new(r.max.x - 6.0, r.max.y)))
                             .text(r.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, &p.name, if on { fb(14.0) } else { fp(14.0) }, TXT);
+                        let resp = resp.on_hover_text(if p.client.is_empty() { p.name.clone() } else { format!("{}\n{}", p.name, p.client) });
                         if resp.clicked() { self.acts.push(Act::GoProject(p.id)); }
                         if self.item_drag().is_some() && !on {
                             self.drops.push((r, DropT::Proj(p.id)));
@@ -1901,9 +1924,12 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 3 && args[1] == "--xuat" {
         let d = model::load();
+        if !model::data_file().exists() { let _ = model::save(&d); }
         let dir = std::path::PathBuf::from(&args[2]);
         let _ = export::excel(&d, &dir.join("BaoCao.xlsx"));
         let _ = export::pdf(&d, monday(today()), &dir.join("BaoCao.pdf"));
+        if let Err(e) = export::checklist_excel(&d, &dir.join("Checklist.xlsx")) { eprintln!("{e}"); }
+        if let Err(e) = export::checklist_pdf(&d, &dir.join("Checklist.pdf")) { eprintln!("{e}"); }
         return Ok(());
     }
     let icon = {

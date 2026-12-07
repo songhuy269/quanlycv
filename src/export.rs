@@ -270,3 +270,211 @@ pub fn pdf(d: &Data, week: chrono::NaiveDate, path: &Path) -> Result<(), String>
     let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
     pd.doc.save(&mut std::io::BufWriter::new(f)).map_err(|e| e.to_string())
 }
+
+// ===================== Checklist mẫu (gửi mua hàng / họa sĩ) =====================
+pub struct Sample<'a> {
+    pub project: &'a Project,
+    pub group: &'a str,
+    pub item: &'a Item,
+}
+pub fn samples(d: &Data) -> Vec<Sample<'_>> {
+    let mut v = vec![];
+    for p in &d.projects {
+        for s in p.sections.iter().filter(|s| s.kind == Kind::Swatch) {
+            for i in &s.items {
+                v.push(Sample { project: p, group: &s.title, item: i });
+            }
+        }
+    }
+    v
+}
+fn hex(c: Option<Rgb>) -> String {
+    c.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])).unwrap_or_default()
+}
+/// Ảnh mẫu thu nhỏ dạng PNG (để nhúng vào Excel)
+fn thumb_png(name: &str) -> Option<Vec<u8>> {
+    if name.is_empty() {
+        return None;
+    }
+    let img = image::open(img_dir().join(name)).ok()?.thumbnail(320, 320);
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).ok()?;
+    Some(buf.into_inner())
+}
+
+pub fn checklist_excel(d: &Data, path: &Path) -> Result<(), String> {
+    let r = || -> Result<(), rust_xlsxwriter::XlsxError> {
+        let mut wb = Workbook::new();
+        let head = Format::new().set_bold().set_background_color(Color::RGB(0x1F4E79)).set_font_color(Color::White)
+            .set_border(FormatBorder::Thin).set_align(FormatAlign::Center).set_align(FormatAlign::VerticalCenter).set_text_wrap();
+        let cell = Format::new().set_border(FormatBorder::Thin).set_text_wrap().set_align(FormatAlign::VerticalCenter);
+        let center = cell.clone().set_align(FormatAlign::Center);
+        let grp = Format::new().set_bold().set_background_color(Color::RGB(0xE8F0FE)).set_border(FormatBorder::Thin);
+        let ws = wb.add_worksheet().set_name("Checklist mau")?;
+        ws.write_with_format(0, 0, "CHECKLIST MẪU VẬT LIỆU / MẪU MÀU / MẪU ĐÈN", &Format::new().set_bold().set_font_size(15))?;
+        ws.write(1, 0, format!("Ngày xuất: {}   —   Gửi: Bộ phận mua hàng / Họa sĩ làm mẫu", today().format("%d/%m/%Y")))?;
+        let cols = [("STT", 5.0), ("Ảnh mẫu", 20.0), ("Tên mẫu", 24.0), ("Mã màu / mẫu", 16.0), ("Màu", 9.0), ("Mã HEX", 10.0),
+            ("Vị trí sử dụng", 24.0), ("Thông tin thêm", 26.0), ("Ghi chú", 24.0), ("Trạng thái", 12.0),
+            ("Đã mua", 8.0), ("Họa sĩ đã làm mẫu", 10.0), ("Ghi chú mua hàng / họa sĩ", 26.0)];
+        for (i, (t, w)) in cols.iter().enumerate() {
+            ws.write_with_format(3, i as u16, *t, &head)?;
+            ws.set_column_width(i as u16, *w)?;
+        }
+        ws.set_row_height(3, 32)?;
+        let last = cols.len() as u16 - 1;
+        let mut r = 4u32;
+        let mut stt = 0;
+        let list = samples(d);
+        let mut cur = u64::MAX;
+        for s in &list {
+            if s.project.id != cur {
+                cur = s.project.id;
+                let t = if s.project.client.is_empty() { s.project.name.clone() } else { format!("{} — {}", s.project.name, s.project.client) };
+                ws.merge_range(r, 0, r, last, &t, &grp)?;
+                ws.set_row_height(r, 22)?;
+                r += 1;
+            }
+            let i = s.item;
+            stt += 1;
+            ws.set_row_height(r, 80)?;
+            ws.write_with_format(r, 0, stt, &center)?;
+            ws.write_with_format(r, 1, "", &cell)?;
+            if let Some(png) = thumb_png(&i.img) {
+                if let Ok(img) = rust_xlsxwriter::Image::new_from_buffer(&png) {
+                    ws.insert_image_fit_to_cell(r, 1, &img, true)?;
+                }
+            }
+            ws.write_with_format(r, 2, format!("{}\n({})", i.title, s.group), &cell)?;
+            ws.write_with_format(r, 3, &i.code, &cell)?;
+            match i.color {
+                Some(col) => ws.write_with_format(r, 4, "", &cell.clone().set_background_color(Color::RGB(rgb(col))))?,
+                None => ws.write_with_format(r, 4, "", &cell)?,
+            };
+            ws.write_with_format(r, 5, hex(i.color), &center)?;
+            ws.write_with_format(r, 6, &i.location, &cell)?;
+            ws.write_with_format(r, 7, ftxt(&i.fields), &cell)?;
+            ws.write_with_format(r, 8, &i.note, &cell)?;
+            ws.write_with_format(r, 9, i.status.vn(), &center)?;
+            ws.write_with_format(r, 10, "", &cell)?;
+            ws.write_with_format(r, 11, "", &cell)?;
+            let tick = Format::new().set_border(FormatBorder::Thin).set_align(FormatAlign::Center).set_align(FormatAlign::VerticalCenter)
+                .set_font_size(16).set_bold().set_font_color(Color::RGB(0x188038));
+            ws.write_with_format(r, 10, "", &tick)?;
+            ws.write_with_format(r, 11, if i.status == Status::Done { "✔" } else { "" }, &tick)?;
+            ws.write_with_format(r, 12, "", &cell)?;
+            r += 1;
+        }
+        if r > 4 {
+            let dv = rust_xlsxwriter::DataValidation::new().allow_list_strings(&["✔", "✘"])?
+                .set_input_title("Đánh dấu")?.set_input_message("Chọn ✔ khi đã xong, ✘ khi không làm")?;
+            ws.add_data_validation(4, 10, r - 1, 11, &dv)?;
+        }
+        ws.set_freeze_panes(4, 0)?;
+        ws.set_landscape();
+        ws.set_paper_size(9);
+        ws.set_print_fit_to_pages(1, 0);
+        ws.set_repeat_rows(3, 3)?;
+        wb.save(path)?;
+        Ok(())
+    };
+    r().map_err(|e| e.to_string())
+}
+
+pub fn checklist_pdf(d: &Data, path: &Path) -> Result<(), String> {
+    use printpdf::image_crate as ic;
+    let (doc, p, l) = PdfDocument::new("Checklist mau", Mm(PW), Mm(PH), "L");
+    let font = doc.add_external_font(&font_bytes(false)?[..]).map_err(|e| e.to_string())?;
+    let bold = doc.add_external_font(&font_bytes(true)?[..]).map_err(|e| e.to_string())?;
+    let layer = doc.get_page(p).get_layer(l);
+    let mut pd = Pdf { doc, font, bold, layer, y: M };
+    pd.h1("CHECKLIST MẪU VẬT LIỆU / MẪU MÀU / MẪU ĐÈN", 15.0);
+    pd.text(&format!("Ngày xuất: {}  —  Gửi: Bộ phận mua hàng / Họa sĩ làm mẫu", today().format("%d/%m/%Y")), 9.0, M, pd.y + 3.0, false);
+    pd.y += 7.0;
+    // cột: STT, Ảnh, Tên, Mã, Màu, Vị trí, Thông tin, Trạng thái, Mua, Họa sĩ
+    let cols: [(&str, f32); 10] = [("STT", 9.0), ("Ảnh mẫu", 34.0), ("Tên mẫu", 42.0), ("Mã màu / mẫu", 30.0), ("Màu", 18.0),
+        ("Vị trí sử dụng", 38.0), ("Thông tin thêm / ghi chú", 52.0), ("Trạng thái", 18.0), ("Đã mua", 16.0), ("Họa sĩ", 16.0)];
+    let rh = 26.0;
+    let header = |pd: &mut Pdf| {
+        let mut x = M;
+        for (t, w) in cols {
+            pd.rect(x, pd.y, w, 7.0, Some([225, 230, 238]));
+            pd.text(t, 8.0, x + 1.2, pd.y + 4.8, true);
+            x += w;
+        }
+        pd.y += 7.0;
+    };
+    header(&mut pd);
+    let wrap = |s: &str, w: f32| -> Vec<String> {
+        let n = ((w - 2.0) / (8.0 * 0.19)) as usize;
+        let mut out = vec![];
+        for para in s.split('\n') {
+            let mut line = String::new();
+            for word in para.split(' ') {
+                if line.chars().count() + word.chars().count() + 1 > n && !line.is_empty() {
+                    out.push(std::mem::take(&mut line));
+                }
+                if !line.is_empty() { line.push(' '); }
+                line.push_str(word);
+            }
+            out.push(line);
+        }
+        out
+    };
+    let mut cur = u64::MAX;
+    for (k, s) in samples(d).iter().enumerate() {
+        let i = s.item;
+        if s.project.id != cur {
+            cur = s.project.id;
+            if pd.y + 8.0 + rh > PH - M { pd.new_page(); header(&mut pd); }
+            let tw: f32 = cols.iter().map(|c| c.1).sum();
+            pd.rect(M, pd.y, tw, 7.0, Some([232, 240, 254]));
+            let t = if s.project.client.is_empty() { s.project.name.clone() } else { format!("{} — {}", s.project.name, s.project.client) };
+            pd.text(&t, 9.0, M + 1.5, pd.y + 4.9, true);
+            pd.y += 7.0;
+        }
+        if pd.y + rh > PH - M { pd.new_page(); header(&mut pd); }
+        let y = pd.y;
+        let mut x = M;
+        let info = [ftxt(&i.fields), i.note.clone()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+        let texts: [String; 10] = [(k + 1).to_string(), String::new(), format!("{}\n({})", i.title, s.group), i.code.clone(), hex(i.color),
+            i.location.clone(), info, i.status.vn().into(), String::new(), String::new()];
+        for (ci, (_, w)) in cols.iter().enumerate() {
+            pd.rect(x, y, *w, rh, None);
+            if ci == 4 {
+                if let Some(col) = i.color {
+                    pd.rect(x + 2.0, y + 2.0, w - 4.0, 13.0, Some(col));
+                }
+                pd.text(&texts[ci], 7.0, x + 1.5, y + 20.0, false);
+            } else if ci == 8 || ci == 9 {
+                let done = ci == 9 && i.status == Status::Done;
+                pd.rect(x + w / 2.0 - 2.5, y + rh / 2.0 - 2.5, 5.0, 5.0, None);
+                if done { pd.text("x", 9.0, x + w / 2.0 - 1.3, y + rh / 2.0 + 1.6, true); }
+            } else if ci == 1 {
+                if !i.img.is_empty() {
+                    if let Ok(img) = ic::open(img_dir().join(&i.img)) {
+                        let img = ic::DynamicImage::ImageRgb8(img.thumbnail(400, 400).to_rgb8());
+                        let (iw, ih) = (img.width() as f32, img.height() as f32);
+                        let (bw, bh) = (w - 2.0, rh - 2.0);
+                        let k = (bw / iw).min(bh / ih); // mm / px
+                        let dpi = 25.4 / k;
+                        let (dw, dh) = (iw * k, ih * k);
+                        printpdf::Image::from_dynamic_image(&img).add_to_layer(pd.layer.clone(), printpdf::ImageTransform {
+                            translate_x: Some(Mm(x + 1.0 + (bw - dw) / 2.0)),
+                            translate_y: Some(Mm(PH - (y + 1.0 + (bh - dh) / 2.0) - dh)),
+                            dpi: Some(dpi),
+                            ..Default::default()
+                        });
+                    }
+                }
+            } else {
+                for (li, line) in wrap(&texts[ci], *w).iter().take(6).enumerate() {
+                    pd.text(line, 8.0, x + 1.2, y + 4.0 + li as f32 * 3.6, ci == 2 && li == 0);
+                }
+            }
+            x += w;
+        }
+        pd.y += rh;
+    }
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    pd.doc.save(&mut std::io::BufWriter::new(f)).map_err(|e| e.to_string())
+}
