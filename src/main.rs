@@ -44,6 +44,7 @@ enum DK {
     GMove,
     GResize,
     Item,
+    Proj,
 }
 struct Drag {
     k: DK,
@@ -70,6 +71,8 @@ enum DropT {
     Sec(u64),
     Proj(u64),
     Before(u64),
+    ProjBefore(u64),
+    ProjAfter(u64),
 }
 
 enum GRow {
@@ -297,6 +300,7 @@ impl App {
         let src_title = self.d.projects.iter().flat_map(|p| &p.sections).find(|s| s.id == src_sec).map(|s| s.title.clone()).unwrap_or_default();
         // xác định hạng mục đích + vị trí chèn
         let (dst_sec, pos_before) = match to {
+            DropT::ProjBefore(_) | DropT::ProjAfter(_) => return,
             DropT::Sec(sid) => (sid, None),
             DropT::Before(other) => match self.item_loc(other) {
                 Some((sid, _)) => (sid, Some(other)),
@@ -1225,7 +1229,7 @@ impl App {
         ui.label(egui::RichText::new(format!("Việc chưa hoàn thành ({})", focus.len())).font(fb(16.0)));
         egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
             egui::Grid::new(("pov", p.id)).striped(true).spacing([18.0, 8.0]).show(ui, |ui| {
-                for h in ["Khâu", "Đầu việc", "Phụ trách", "Kết thúc", "Trạng thái", "Tiến độ"] {
+                for h in ["Khâu", "Đầu việc", "Phụ trách", "Kết thúc", "Trạng thái", "Tiến độ", "Ghi chú"] {
                     ui.label(egui::RichText::new(h).font(fb(13.5)));
                 }
                 ui.end_row();
@@ -1238,6 +1242,11 @@ impl App {
                     ui.label(egui::RichText::new(format!("{}{}", dmo(i.end), if late(i) { "  (trễ)" } else { "" })).color(if late(i) { red } else { TXT }));
                     ui.label(egui::RichText::new(i.status.vn()).color(c(i.status.color())));
                     ui.add(egui::ProgressBar::new(i.pct() / 100.0).desired_width(100.0).text(format!("{:.0}%", i.pct())));
+                    ui.scope(|ui| {
+                        ui.set_min_width(360.0);
+                        ui.set_max_width(460.0);
+                        ui.add(egui::Label::new(egui::RichText::new(&i.note).color(MUT)).wrap_mode(egui::TextWrapMode::Wrap));
+                    });
                     ui.end_row();
                 }
             });
@@ -1880,8 +1889,24 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for p in &self.d.projects {
                         let on = p.id == self.cur_proj;
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(220.0, 34.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(220.0, 34.0), Sense::click_and_drag());
+                        if resp.drag_started() {
+                            self.drag = Some(Drag { k: DK::Proj, id: p.id, off: Vec2::ZERO, from_p: 0, from_d: today() });
+                        }
                         let pa = ui.painter();
+                        if let Some(dr) = self.drag.as_ref().filter(|d| d.k == DK::Proj) {
+                            if dr.id != p.id {
+                                let zone = Rect::from_min_max(r.min - Vec2::new(0.0, 3.0), Pos2::new(r.max.x, r.center().y));
+                                let zone2 = Rect::from_min_max(Pos2::new(r.min.x, r.center().y), r.max + Vec2::new(0.0, 3.0));
+                                self.drops.push((zone, DropT::ProjBefore(p.id)));
+                                self.drops.push((zone2, DropT::ProjAfter(p.id)));
+                                let q = ui.ctx().pointer_latest_pos().unwrap_or_default();
+                                if zone.contains(q) { pa.line_segment([r.left_top(), r.right_top()], Stroke::new(3.0, PRI)); }
+                                if zone2.contains(q) { pa.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(3.0, PRI)); }
+                            }
+                        }
+                        let dragging_me = self.drag.as_ref().is_some_and(|d| d.k == DK::Proj && d.id == p.id);
+                        if dragging_me { pa.rect_stroke(r, 6.0, Stroke::new(1.0, PRI), StrokeKind::Inside); }
                         if on { pa.rect_filled(r, 6.0, PRI2); } else if resp.hovered() { pa.rect_filled(r, 6.0, Color32::from_rgb(241, 243, 244)); }
                         pa.circle_filled(r.left_center() + Vec2::new(12.0, 0.0), 5.0, c(p.color));
                         pa.with_clip_rect(Rect::from_min_max(r.min, Pos2::new(r.max.x - 6.0, r.max.y)))
@@ -1906,6 +1931,30 @@ impl eframe::App for App {
                 Tab::People => self.people(ui),
             }
         });
+        if let Some(id) = self.drag.as_ref().filter(|d| d.k == DK::Proj).map(|d| d.id) {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let Some(pos) = ctx.pointer_latest_pos() {
+                let name = self.d.prname(id);
+                let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("projghost")));
+                let g = lp.layout_no_wrap(name, fp(13.5), Color32::WHITE);
+                let gr = Rect::from_min_size(pos + Vec2::new(12.0, 8.0), g.size() + Vec2::new(16.0, 10.0));
+                lp.rect_filled(gr, 5.0, PRI);
+                lp.galley(gr.min + Vec2::new(8.0, 5.0), g, Color32::WHITE);
+            }
+            if ctx.input(|i| !i.pointer.any_down()) {
+                let pos = ctx.pointer_latest_pos().unwrap_or_default();
+                if let Some((_, t)) = self.drops.iter().find(|(r, _)| r.contains(pos)).copied() {
+                    if let Some(from) = self.d.projects.iter().position(|p| p.id == id) {
+                        let pr = self.d.projects.remove(from);
+                        let (tid, after) = match t { DropT::ProjBefore(x) => (x, false), DropT::ProjAfter(x) => (x, true), _ => (0, false) };
+                        let at = self.d.projects.iter().position(|p| p.id == tid).map(|i| if after { i + 1 } else { i }).unwrap_or(from);
+                        self.d.projects.insert(at.min(self.d.projects.len()), pr);
+                        self.dirty = true;
+                    }
+                }
+                self.drag = None;
+            }
+        }
         if let Some(id) = self.item_drag() {
             let pos = ctx.pointer_latest_pos().unwrap_or_default();
             let title = self.d.projects.iter().flat_map(|p| &p.sections).flat_map(|s| &s.items).find(|i| i.id == id).map(|i| i.title.clone()).unwrap_or_default();
