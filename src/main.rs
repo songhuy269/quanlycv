@@ -15,6 +15,7 @@ const LINE: Color32 = Color32::from_rgb(226, 229, 234);
 const MUT: Color32 = Color32::from_rgb(107, 114, 128);
 const TXT: Color32 = Color32::from_rgb(31, 35, 40);
 const PRI: Color32 = Color32::from_rgb(26, 115, 232);
+const OV: u64 = u64::MAX - 1; // tab Tổng quan của dự án
 const PRI2: Color32 = Color32::from_rgb(232, 240, 254);
 
 #[derive(PartialEq, Clone, Copy)]
@@ -41,6 +42,7 @@ enum DK {
     CalResize,
     GMove,
     GResize,
+    Item,
 }
 struct Drag {
     k: DK,
@@ -57,6 +59,14 @@ enum Act {
     EditItem(u64),
     ShiftItem { id: u64, ds: i64, de: i64 },
     GoProject(u64),
+    MoveItem { id: u64, to: DropT },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DropT {
+    Sec(u64),
+    Proj(u64),
+    Before(u64),
 }
 
 enum GRow {
@@ -79,6 +89,7 @@ struct App {
     tex: HashMap<String, Option<egui::TextureHandle>>,
     msg: Option<(String, f64)>,
     gantt_init: HashSet<String>,
+    drops: Vec<(Rect, DropT)>,
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -113,6 +124,7 @@ impl App {
         cc.egui_ctx.set_visuals(egui::Visuals::light());
         cc.egui_ctx.all_styles_mut(|s| {
             s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+            s.interaction.selectable_labels = false;
             s.spacing.button_padding = Vec2::new(10.0, 5.0);
             s.text_styles.insert(egui::TextStyle::Body, fp(14.5));
             s.text_styles.insert(egui::TextStyle::Button, fp(14.5));
@@ -123,7 +135,7 @@ impl App {
         let mut a = App {
             cur_proj: d.projects.first().map(|p| p.id).unwrap_or(0),
             d, dirty: fresh, tab: Tab::Week, week: monday(today()), cal_person: 0, cur_sec: u64::MAX,
-            edit: None, del_armed: false, drag: None, acts: vec![], tex: HashMap::new(), msg: None, gantt_init: HashSet::new(),
+            edit: None, del_armed: false, drag: None, acts: vec![], tex: HashMap::new(), msg: None, gantt_init: HashSet::new(), drops: vec![],
         };
         a.fix_sec();
         a
@@ -136,8 +148,8 @@ impl App {
             self.cur_proj = self.d.projects.first().map(|p| p.id).unwrap_or(0);
         }
         if let Some(p) = self.d.project(self.cur_proj) {
-            if self.cur_sec != 0 && !p.sections.iter().any(|s| s.id == self.cur_sec) {
-                self.cur_sec = p.sections.first().map(|s| s.id).unwrap_or(0);
+            if self.cur_sec != 0 && self.cur_sec != OV && !p.sections.iter().any(|s| s.id == self.cur_sec) {
+                self.cur_sec = OV;
             }
         }
     }
@@ -227,6 +239,7 @@ impl App {
                         self.dirty = true;
                     }
                 }
+                Act::MoveItem { id, to } => self.move_item(id, to),
                 Act::GoProject(id) => {
                     self.cur_proj = id;
                     self.cur_sec = u64::MAX;
@@ -235,6 +248,55 @@ impl App {
                 }
             }
         }
+    }
+    fn move_item(&mut self, id: u64, to: DropT) {
+        if to == DropT::Before(id) {
+            return;
+        }
+        // vị trí hiện tại
+        let Some((src_sec, kind)) = self.item_loc(id) else { return };
+        let src_title = self.d.projects.iter().flat_map(|p| &p.sections).find(|s| s.id == src_sec).map(|s| s.title.clone()).unwrap_or_default();
+        // xác định hạng mục đích + vị trí chèn
+        let (dst_sec, pos_before) = match to {
+            DropT::Sec(sid) => (sid, None),
+            DropT::Before(other) => match self.item_loc(other) {
+                Some((sid, _)) => (sid, Some(other)),
+                None => return,
+            },
+            DropT::Proj(pid) => {
+                let Some(p) = self.d.projects.iter().find(|p| p.id == pid) else { return };
+                let found = p.sections.iter().find(|s| s.kind == kind && s.title == src_title).or_else(|| p.sections.iter().find(|s| s.kind == kind)).map(|s| s.id);
+                match found {
+                    Some(sid) => (sid, None),
+                    None => {
+                        let nid = self.d.nid();
+                        let p = self.d.projects.iter_mut().find(|p| p.id == pid).unwrap();
+                        p.sections.push(Section { id: nid, title: src_title.clone(), kind, items: vec![] });
+                        (nid, None)
+                    }
+                }
+            }
+        };
+        let dst_kind = self.d.projects.iter().flat_map(|p| &p.sections).find(|s| s.id == dst_sec).map(|s| s.kind);
+        if dst_kind != Some(kind) || (dst_sec == src_sec && pos_before.is_none()) {
+            return;
+        }
+        let mut item = None;
+        for s in self.d.projects.iter_mut().flat_map(|p| p.sections.iter_mut()) {
+            if let Some(i) = s.items.iter().position(|x| x.id == id) {
+                item = Some(s.items.remove(i));
+            }
+        }
+        let Some(item) = item else { return };
+        if let Some(s) = self.d.projects.iter_mut().flat_map(|p| p.sections.iter_mut()).find(|s| s.id == dst_sec) {
+            let at = pos_before.and_then(|o| s.items.iter().position(|x| x.id == o)).unwrap_or(s.items.len());
+            s.items.insert(at, item);
+        }
+        // đổi việc chung của lịch tuần sang dự án mới nếu chuyển dự án
+        self.dirty = true;
+    }
+    fn item_drag(&self) -> Option<u64> {
+        self.drag.as_ref().filter(|d| d.k == DK::Item).map(|d| d.id)
     }
     fn open(&mut self, e: Edit) {
         self.edit = Some(e);
@@ -810,10 +872,21 @@ impl App {
             });
         });
         ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(self.cur_sec == OV, egui::RichText::new("Tổng quan").size(15.0).strong()).clicked() {
+                self.cur_sec = OV;
+            }
             for s in &p.sections {
                 let lbl = format!("{} ({})", s.title, s.items.len());
-                if ui.selectable_label(self.cur_sec == s.id, egui::RichText::new(lbl).size(15.0)).clicked() {
+                let r = ui.selectable_label(self.cur_sec == s.id, egui::RichText::new(lbl).size(15.0));
+                if r.clicked() {
                     self.cur_sec = s.id;
+                }
+                if let Some(did) = self.item_drag() {
+                    if self.item_loc(did).map(|(_, k)| k) == Some(s.kind) && s.id != self.cur_sec {
+                        self.drops.push((r.rect, DropT::Sec(s.id)));
+                        let hov = ui.ctx().pointer_latest_pos().map(|p| r.rect.contains(p)).unwrap_or(false);
+                        ui.painter().rect_stroke(r.rect.expand(2.0), 6.0, Stroke::new(if hov { 2.5 } else { 1.0 }, PRI), StrokeKind::Outside);
+                    }
                 }
             }
             if ui.selectable_label(self.cur_sec == 0, egui::RichText::new("Tiến độ (Gantt)").size(15.0)).clicked() {
@@ -821,6 +894,10 @@ impl App {
             }
         });
         ui.separator();
+        if self.cur_sec == OV {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.project_overview(ui, &p));
+            return;
+        }
         if self.cur_sec == 0 {
             let mut rows = vec![];
             for s in p.sections.iter().filter(|s| s.kind == Kind::List) {
@@ -858,7 +935,16 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
                     for i in &s.items {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(180.0, 200.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(180.0, 200.0), Sense::click_and_drag());
+                        if resp.drag_started() {
+                            self.drag = Some(Drag { k: DK::Item, id: i.id, off: Vec2::ZERO });
+                        }
+                        if self.item_drag().is_some_and(|d| d != i.id) {
+                            self.drops.push((r, DropT::Before(i.id)));
+                            if ui.ctx().pointer_latest_pos().is_some_and(|p| r.contains(p)) {
+                                ui.painter().line_segment([r.left_top() - Vec2::new(6.0, 0.0), r.left_bottom() - Vec2::new(6.0, 0.0)], Stroke::new(3.0, PRI));
+                            }
+                        }
                         let p = ui.painter_at(r);
                         p.rect_filled(r, 8.0, Color32::WHITE);
                         let top = Rect::from_min_size(r.min, Vec2::new(r.width(), 115.0));
@@ -928,8 +1014,20 @@ impl App {
                         let td = today();
                         for (n, i) in s.items.iter().enumerate() {
                             ui.label((n + 1).to_string());
-                            if ui.link(egui::RichText::new(&i.title).strong()).clicked() {
+                            let tr = ui.add(egui::Label::new(egui::RichText::new(&i.title).strong().color(if self.item_drag() == Some(i.id) { MUT } else { TXT })).sense(Sense::click_and_drag()))
+                                .on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Bấm để sửa · kéo thả sang tab hạng mục khác, sang dự án khác (cột trái) hoặc lên dòng khác để đổi thứ tự");
+                            if tr.clicked() {
                                 self.acts.push(Act::EditItem(i.id));
+                            }
+                            if tr.drag_started() {
+                                self.drag = Some(Drag { k: DK::Item, id: i.id, off: Vec2::ZERO });
+                            }
+                            if self.item_drag().is_some_and(|d| d != i.id) {
+                                let rr = Rect::from_min_max(Pos2::new(ui.min_rect().min.x, tr.rect.min.y - 4.0), Pos2::new(ui.min_rect().max.x.max(tr.rect.max.x + 600.0), tr.rect.max.y + 4.0));
+                                self.drops.push((rr, DropT::Before(i.id)));
+                                if ui.ctx().pointer_latest_pos().is_some_and(|p| rr.contains(p)) {
+                                    ui.painter().line_segment([Pos2::new(rr.min.x, rr.min.y), Pos2::new(rr.min.x + 900.0, rr.min.y)], Stroke::new(2.5, PRI));
+                                }
                             }
                             ui.horizontal(|ui| {
                                 if let Some(pp) = self.d.person(i.assignee) {
@@ -960,6 +1058,110 @@ impl App {
                     }
                 });
             }
+        });
+    }
+    fn project_overview(&mut self, ui: &mut egui::Ui, p: &Project) {
+        let td = today();
+        let red = Color32::from_rgb(217, 48, 37);
+        let all: Vec<(&Section, &Item)> = p.sections.iter().flat_map(|s| s.items.iter().map(move |i| (s, i))).collect();
+        let late = |i: &Item| i.end.is_some_and(|e| e < td) && i.status != Status::Done;
+        // dòng tóm tắt
+        ui.horizontal(|ui| {
+            let total = all.len();
+            let done = all.iter().filter(|(_, i)| i.status == Status::Done).count();
+            let nlate = all.iter().filter(|(_, i)| late(i)).count();
+            for (lbl, v, col) in [("Tổng đầu việc", total.to_string(), TXT), ("Hoàn thành", done.to_string(), c(Status::Done.color())),
+                ("Đang làm", all.iter().filter(|(_, i)| i.status == Status::Doing).count().to_string(), c(Status::Doing.color())),
+                ("Trễ hạn", nlate.to_string(), if nlate > 0 { red } else { MUT }), ("Tiến độ chung", format!("{:.0}%", p.progress()), PRI)] {
+                card(ui, 150.0, |ui| {
+                    ui.label(egui::RichText::new(lbl).color(MUT));
+                    ui.label(egui::RichText::new(v).font(fb(24.0)).color(col));
+                });
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Theo từng khâu").font(fb(16.0)));
+        let per_row = (((ui.available_width() + 12.0) / (300.0 + 24.0 + 12.0)).floor() as usize).max(1);
+        for chunk in p.sections.chunks(per_row) {
+        ui.horizontal_top(|ui| {
+            for s in chunk {
+                let resp = egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+                    ui.set_width(300.0);
+                    ui.vertical(|ui| {
+                        let n = s.items.len();
+                        let done = s.items.iter().filter(|i| i.status == Status::Done).count();
+                        let pct = if s.kind == Kind::Swatch {
+                            if n == 0 { 0.0 } else { done as f32 * 100.0 / n as f32 }
+                        } else if n == 0 { 0.0 } else { s.items.iter().map(|i| i.pct()).sum::<f32>() / n as f32 };
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&s.title).font(fb(15.0)));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(format!("{pct:.0}%")).font(fb(15.0)));
+                            });
+                        });
+                        ui.add(egui::ProgressBar::new(pct / 100.0).desired_height(8.0).fill(c(p.color)));
+                        if n == 0 {
+                            ui.label(egui::RichText::new("Chưa có đầu việc").color(MUT));
+                            return;
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            for st in Status::ALL {
+                                let k = s.items.iter().filter(|i| i.status == st).count();
+                                if k > 0 {
+                                    ui.label(egui::RichText::new(format!("{} {}", st.vn(), k)).color(c(st.color())));
+                                }
+                            }
+                        });
+                        let nl = s.items.iter().filter(|i| late(i)).count();
+                        if nl > 0 {
+                            ui.label(egui::RichText::new(format!("{nl} việc trễ hạn")).color(red).strong());
+                        }
+                        let mut ppl: Vec<String> = s.items.iter().filter(|i| i.assignee != 0).map(|i| self.d.pname(i.assignee)).collect();
+                        ppl.sort();
+                        ppl.dedup();
+                        if !ppl.is_empty() {
+                            ui.label(egui::RichText::new(format!("Phụ trách: {}", ppl.join(", "))).color(MUT));
+                        }
+                        if let Some(i) = s.items.iter().filter(|i| i.status != Status::Done && i.end.is_some()).min_by_key(|i| i.end) {
+                            ui.label(egui::RichText::new(format!("Hạn gần nhất: {} — {}", dmo(i.end), i.title)).color(if late(i) { red } else { TXT }));
+                        }
+                    });
+                }).response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Bấm để mở khâu này");
+                if resp.clicked() {
+                    self.cur_sec = s.id;
+                }
+                if let Some(did) = self.item_drag() {
+                    if self.item_loc(did).map(|(_, k)| k) == Some(s.kind) {
+                        self.drops.push((resp.rect, DropT::Sec(s.id)));
+                    }
+                }
+            }
+        });
+        ui.add_space(4.0);
+        }
+        // việc cần chú ý
+        let mut focus: Vec<&(&Section, &Item)> = all.iter().filter(|(s, i)| s.kind == Kind::List && i.status != Status::Done).collect();
+        focus.sort_by_key(|(_, i)| (!late(i), i.end.unwrap_or(NaiveDate::MAX)));
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new(format!("Việc chưa hoàn thành ({})", focus.len())).font(fb(16.0)));
+        egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+            egui::Grid::new(("pov", p.id)).striped(true).spacing([18.0, 8.0]).show(ui, |ui| {
+                for h in ["Khâu", "Đầu việc", "Phụ trách", "Kết thúc", "Trạng thái", "Tiến độ"] {
+                    ui.label(egui::RichText::new(h).font(fb(13.5)));
+                }
+                ui.end_row();
+                for (s, i) in focus {
+                    ui.label(egui::RichText::new(&s.title).color(MUT));
+                    if ui.link(&i.title).clicked() {
+                        self.acts.push(Act::EditItem(i.id));
+                    }
+                    ui.label(self.d.pname(i.assignee));
+                    ui.label(egui::RichText::new(format!("{}{}", dmo(i.end), if late(i) { "  (trễ)" } else { "" })).color(if late(i) { red } else { TXT }));
+                    ui.label(egui::RichText::new(i.status.vn()).color(c(i.status.color())));
+                    ui.add(egui::ProgressBar::new(i.pct() / 100.0).desired_width(100.0).text(format!("{:.0}%", i.pct())));
+                    ui.end_row();
+                }
+            });
         });
     }
     fn new_item(&mut self, s: &Section) {
@@ -1470,6 +1672,11 @@ impl eframe::App for App {
                         pa.with_clip_rect(Rect::from_min_max(r.min, Pos2::new(pct.min.x - 4.0, r.max.y)))
                             .text(r.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, &p.name, if on { fb(14.0) } else { fp(14.0) }, TXT);
                         if resp.clicked() { self.acts.push(Act::GoProject(p.id)); }
+                        if self.item_drag().is_some() && !on {
+                            self.drops.push((r, DropT::Proj(p.id)));
+                            let hov = ui.ctx().pointer_latest_pos().is_some_and(|q| r.contains(q));
+                            pa.rect_stroke(r, 6.0, Stroke::new(if hov { 2.5 } else { 1.0 }, PRI), StrokeKind::Inside);
+                        }
                     }
                 });
             });
@@ -1483,6 +1690,23 @@ impl eframe::App for App {
                 Tab::People => self.people(ui),
             }
         });
+        if let Some(id) = self.item_drag() {
+            let pos = ctx.pointer_latest_pos().unwrap_or_default();
+            let title = self.d.projects.iter().flat_map(|p| &p.sections).flat_map(|s| &s.items).find(|i| i.id == id).map(|i| i.title.clone()).unwrap_or_default();
+            let lp = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("itemghost")));
+            let g = lp.layout_no_wrap(title, fp(13.5), Color32::WHITE);
+            let gr = Rect::from_min_size(pos + Vec2::new(12.0, 8.0), g.size() + Vec2::new(16.0, 10.0));
+            lp.rect_filled(gr, 5.0, PRI);
+            lp.galley(gr.min + Vec2::new(8.0, 5.0), g, Color32::WHITE);
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            if ctx.input(|i| !i.pointer.any_down()) {
+                if let Some((_, t)) = self.drops.iter().find(|(r, _)| r.contains(pos)) {
+                    self.acts.push(Act::MoveItem { id, to: *t });
+                }
+                self.drag = None;
+            }
+        }
+        self.drops.clear();
         if self.edit.is_some() {
             self.acts.clear();
         }
