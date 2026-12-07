@@ -92,6 +92,9 @@ struct App {
     tex: HashMap<String, Option<egui::TextureHandle>>,
     msg: Option<(String, f64)>,
     gantt_init: HashSet<String>,
+    undo: Vec<Data>,
+    redo: Vec<Data>,
+    snap: Data, // trạng thái đã lưu gần nhất
     drops: Vec<(Rect, DropT)>,
     acts_later: Vec<Act>,
 }
@@ -135,10 +138,13 @@ impl App {
             s.text_styles.insert(egui::TextStyle::Heading, fb(19.0));
         });
         let d = model::load();
-        let fresh = !model::data_file().exists();
+        if !model::data_file().exists() {
+            let _ = model::save(&d);
+        }
         let mut a = App {
+            undo: vec![], redo: vec![], snap: d.clone(),
             cur_proj: d.projects.first().map(|p| p.id).unwrap_or(0),
-            d, dirty: fresh, tab: Tab::Week, week: monday(today()), cal_person: 0, cur_sec: u64::MAX,
+            d, dirty: false, tab: Tab::Week, week: monday(today()), cal_person: 0, cur_sec: u64::MAX,
             edit: None, del_armed: false, drag: None, acts: vec![], tex: HashMap::new(), msg: None, gantt_init: HashSet::new(), drops: vec![], acts_later: vec![],
         };
         a.fix_sec();
@@ -1604,6 +1610,17 @@ impl App {
         }
     }
 
+    fn undo_redo(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.edit.is_some() || self.drag.is_some() { return; }
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some(prev) = from.pop() else { return };
+        to.push(std::mem::replace(&mut self.d, prev));
+        self.snap = self.d.clone();
+        self.tex.clear();
+        self.fix_sec();
+        let _ = model::save(&self.d);
+        self.toast(ctx, if redo { "Đã làm lại" } else { "Đã hoàn tác" });
+    }
     fn do_checklist(&mut self, ctx: &egui::Context, pdf: bool) {
         let n = export::samples(&self.d).len();
         if n == 0 {
@@ -1807,6 +1824,14 @@ impl eframe::App for App {
         let ctx = &root.ctx().clone();
         if self.edit.is_none() {
             ctx.data_mut(|d| d.remove::<bool>(Id::new("focus_once")));
+            if !ctx.egui_wants_keyboard_input() {
+                let (z, y) = ctx.input(|i| {
+                    let m = i.modifiers.command;
+                    (m && !i.modifiers.shift && i.key_pressed(egui::Key::Z), m && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z))))
+                });
+                if z { self.undo_redo(ctx, false); }
+                if y { self.undo_redo(ctx, true); }
+            }
         }
         egui::Panel::top("top").frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(egui::Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, LINE))).show_inside(root, |ui| {
             ui.horizontal(|ui| {
@@ -1823,13 +1848,19 @@ impl eframe::App for App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Xuất PDF").clicked() { self.do_export(ctx, true); }
                     ui.menu_button("Checklist mẫu", |ui| {
                         ui.label(egui::RichText::new("Tất cả mẫu màu / vật liệu / đèn của các dự án").color(MUT));
                         if ui.button("Xuất Excel (có ô tích mua hàng, họa sĩ)").clicked() { ui.close(); self.do_checklist(ctx, false); }
                         if ui.button("Xuất PDF (in / gửi)").clicked() { ui.close(); self.do_checklist(ctx, true); }
                     });
+                    if ui.button("Xuất PDF").clicked() { self.do_export(ctx, true); }
                     if ui.button("Xuất Excel").clicked() { self.do_export(ctx, false); }
+                    ui.separator();
+                    let can_r = !self.redo.is_empty();
+                    if ui.add_enabled(can_r, egui::Button::new("Làm lại")).on_hover_text("Ctrl+Y").clicked() { self.undo_redo(ctx, true); }
+                    let can_u = !self.undo.is_empty();
+                    if ui.add_enabled(can_u, egui::Button::new("Hoàn tác")).on_hover_text(format!("Ctrl+Z — còn {} bước", self.undo.len())).clicked() { self.undo_redo(ctx, false); }
+                    ui.separator();
                     let now = ctx.input(|i| i.time);
                     if let Some((m, until)) = &self.msg {
                         if now < *until {
@@ -1899,6 +1930,11 @@ impl eframe::App for App {
         self.editor(ctx);
         if self.dirty {
             self.dirty = false;
+            // ghi lịch sử để Hoàn tác
+            let before = std::mem::replace(&mut self.snap, self.d.clone());
+            self.undo.push(before);
+            if self.undo.len() > 200 { self.undo.remove(0); }
+            self.redo.clear();
             if let Err(e) = model::save(&self.d) {
                 self.toast(ctx, format!("LỖI LƯU DỮ LIỆU: {e}"));
             }
