@@ -228,6 +228,14 @@ pub fn pdf(d: &Data, week: chrono::NaiveDate, path: &Path) -> Result<(), String>
     pd.h1(&format!("BÁO CÁO CÔNG VIỆC — ngày {}", td.format("%d/%m/%Y")), 15.0);
     for p in &d.projects {
         pd.h1(&format!("Dự án: {}{}  (tiến độ {:.0}%)", p.name, if p.client.is_empty() { String::new() } else { format!(" — {}", p.client) }, p.progress()), 12.0);
+        if !p.progress_note.is_empty() {
+            for line in p.progress_note.lines() {
+                pd.need(6.0);
+                pd.y += 4.0;
+                pd.text(&format!("Tiến độ: {line}"), 9.5, M, pd.y, false);
+            }
+            pd.y += 2.0;
+        }
         for s in &p.sections {
             if s.items.is_empty() { continue; }
             pd.need(16.0);

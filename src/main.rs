@@ -861,8 +861,10 @@ impl App {
                 });
             });
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for p in &self.d.projects {
+            let per_row = (((ui.available_width() + 8.0) / (330.0 + 24.0 + 8.0)).floor() as usize).max(1);
+            for chunk in self.d.projects.chunks(per_row) {
+            ui.horizontal_top(|ui| {
+                for p in chunk {
                     card(ui, 330.0, |ui| {
                         ui.horizontal(|ui| {
                             dot(ui, p.color);
@@ -874,6 +876,10 @@ impl App {
                             });
                         });
                         ui.add(egui::ProgressBar::new(p.progress() / 100.0).desired_height(8.0).fill(c(p.color)));
+                        if !p.progress_note.is_empty() {
+                            ui.add(egui::Label::new(egui::RichText::new(format!("Tiến độ: {}{}", p.progress_note,
+                                p.progress_date.map(|d| format!(" ({})", dm(d))).unwrap_or_default())).color(PRI)).wrap_mode(egui::TextWrapMode::Wrap));
+                        }
                         for s in &p.sections {
                             let d = s.items.iter().filter(|i| i.status == Status::Done).count();
                             ui.horizontal(|ui| {
@@ -886,6 +892,8 @@ impl App {
                     });
                 }
             });
+            ui.add_space(4.0);
+            }
             ui.add_space(6.0);
             ui.horizontal_top(|ui| {
                 let late: Vec<(u64, String, String, NaiveDate)> = self.d.projects.iter().flat_map(|p| p.sections.iter().flat_map(move |s| s.items.iter().map(move |i| (p, i))))
@@ -939,6 +947,27 @@ impl App {
             dot(ui, p.color);
             ui.heading(&p.name);
             ui.label(egui::RichText::new(&p.client).color(MUT));
+            ui.add_space(8.0);
+            // ô ghi tiến độ dự án: sửa vào bản nháp, rời ô thì lưu
+            let key = Id::new(("pnote", p.id));
+            let mut buf: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_else(|| p.progress_note.clone());
+            let r = ui.add(egui::TextEdit::multiline(&mut buf).desired_rows(1).desired_width(560.0)
+                .hint_text("Tiến độ dự án: vd. Đã duyệt shop, chờ vật tư, dự kiến lắp đặt 20/12…"));
+            if r.has_focus() {
+                ui.ctx().data_mut(|d| d.insert_temp(key, buf.clone()));
+            } else {
+                ui.ctx().data_mut(|d| d.remove::<String>(key));
+                if r.lost_focus() && buf != p.progress_note {
+                    if let Some(x) = self.d.projects.iter_mut().find(|x| x.id == p.id) {
+                        x.progress_note = buf.trim().to_string();
+                        x.progress_date = Some(today());
+                        self.dirty = true;
+                    }
+                }
+            }
+            if let Some(dt) = p.progress_date {
+                ui.label(egui::RichText::new(format!("cập nhật {}", dm(dt))).color(MUT).size(12.0));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("+ Hạng mục").clicked() {
                     self.open(Edit::Section { s: Section { title: String::new(), ..Default::default() }, new: true });

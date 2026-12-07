@@ -108,12 +108,14 @@ pub struct Project {
     pub id: u64,
     pub name: String,
     pub client: String,
+    pub progress_note: String,              // tiến độ dự án (tự ghi)
+    pub progress_date: Option<NaiveDate>,   // ngày cập nhật tiến độ
     pub color: Rgb,
     pub sections: Vec<Section>,
 }
 impl Default for Project {
     fn default() -> Self {
-        Project { id: 0, name: String::new(), client: String::new(), color: PALETTE[4], sections: vec![] }
+        Project { id: 0, name: String::new(), client: String::new(), progress_note: String::new(), progress_date: None, color: PALETTE[4], sections: vec![] }
     }
 }
 impl Project {
@@ -218,7 +220,7 @@ impl Data {
             sw(&mut d, "Diềm mái", "RAL 5015", [0x22, 0x71, 0xb3], "Diềm", vec![]),
         ];
         let pj = d.nid();
-        d.projects.push(Project { id: pj, name: "Nhà xưởng ABC".into(), client: "Công ty ABC".into(), color: PALETTE[4], sections: secs });
+        d.projects.push(Project { id: pj, name: "Nhà xưởng ABC".into(), client: "Công ty ABC".into(), progress_note: String::new(), progress_date: None, color: PALETTE[4], sections: secs });
         let tasks = [
             ("Vẽ shop cột C1-C6", 0, 0, 8 * 60, 4.0, Status::Done),
             ("Kiểm tra liên kết", 0, 1, 13 * 60 + 30, 3.0, Status::Doing),
