@@ -2,6 +2,7 @@
 #![allow(deprecated)]
 mod export;
 mod model;
+mod ral;
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -48,13 +49,15 @@ struct Drag {
     k: DK,
     id: u64,
     off: Vec2,
+    from_p: u64,
+    from_d: NaiveDate,
 }
 
 enum Act {
     EditTask(u64),
     NewTask(u64, NaiveDate, Option<u32>),
-    MoveTask { id: u64, person: u64, date: NaiveDate, copy: bool },
-    TaskTime { id: u64, date: NaiveDate, start: u32 },
+    MoveTask { id: u64, person: u64, date: NaiveDate, copy: bool, from_p: u64, from_d: NaiveDate },
+    TaskTime { id: u64, date: NaiveDate, start: u32, from_d: NaiveDate },
     TaskHours { id: u64, h: f32 },
     EditItem(u64),
     ShiftItem { id: u64, ds: i64, de: i64 },
@@ -90,6 +93,7 @@ struct App {
     msg: Option<(String, f64)>,
     gantt_init: HashSet<String>,
     drops: Vec<(Rect, DropT)>,
+    acts_later: Vec<Act>,
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -135,7 +139,7 @@ impl App {
         let mut a = App {
             cur_proj: d.projects.first().map(|p| p.id).unwrap_or(0),
             d, dirty: fresh, tab: Tab::Week, week: monday(today()), cal_person: 0, cur_sec: u64::MAX,
-            edit: None, del_armed: false, drag: None, acts: vec![], tex: HashMap::new(), msg: None, gantt_init: HashSet::new(), drops: vec![],
+            edit: None, del_armed: false, drag: None, acts: vec![], tex: HashMap::new(), msg: None, gantt_init: HashSet::new(), drops: vec![], acts_later: vec![],
         };
         a.fix_sec();
         a
@@ -182,8 +186,11 @@ impl App {
 
     // ================= Áp dụng hành động =================
     fn apply(&mut self) {
-        for a in std::mem::take(&mut self.acts) {
+        let mut todo = std::mem::take(&mut self.acts);
+        loop {
+        for a in std::mem::take(&mut todo) {
             match a {
+                Act::EditTask(id) if self.item_loc(id).is_some() => self.acts_later.push(Act::EditItem(id)),
                 Act::EditTask(id) => {
                     if let Some(t) = self.d.tasks.iter().find(|t| t.id == id) {
                         self.open(Edit::Task { sel: if t.person != 0 { vec![t.person] } else { vec![] }, t: t.clone(), new: false, repeat: 0 });
@@ -193,8 +200,20 @@ impl App {
                     let t = Task { person: p, date: d, start_min: s, hours: if s.is_some() { 1.0 } else { 0.0 }, ..Default::default() };
                     self.open(Edit::Task { sel: if t.person != 0 { vec![t.person] } else { vec![] }, t, new: true, repeat: 0 });
                 }
-                Act::MoveTask { id, person, date, copy } => {
-                    if let Some(i) = self.d.tasks.iter().position(|t| t.id == id) {
+                Act::MoveTask { id, person, date, copy, from_p, from_d } => {
+                    if let Some(it) = self.item_mut(id) {
+                        let dd = (date - from_d).num_days();
+                        if let Some(s) = it.start {
+                            it.start = Some(s + Duration::days(dd));
+                            it.end = Some(it.end.unwrap_or(s) + Duration::days(dd));
+                        }
+                        if person != from_p {
+                            it.assignees.retain(|x| *x != from_p && *x != person);
+                            if person != 0 { it.assignees.push(person); }
+                            it.assignee = it.assignees.first().copied().unwrap_or(0);
+                        }
+                        self.dirty = true;
+                    } else if let Some(i) = self.d.tasks.iter().position(|t| t.id == id) {
                         let idx = if copy {
                             let mut t = self.d.tasks[i].clone();
                             t.id = self.d.nid();
@@ -208,15 +227,26 @@ impl App {
                         self.dirty = true;
                     }
                 }
-                Act::TaskTime { id, date, start } => {
-                    if let Some(t) = self.d.tasks.iter_mut().find(|t| t.id == id) {
+                Act::TaskTime { id, date, start, from_d } => {
+                    if let Some(it) = self.item_mut(id) {
+                        let dd = (date - from_d).num_days();
+                        if let Some(s) = it.start {
+                            it.start = Some(s + Duration::days(dd));
+                            it.end = Some(it.end.unwrap_or(s) + Duration::days(dd));
+                        }
+                        it.start_min = Some(start);
+                        self.dirty = true;
+                    } else if let Some(t) = self.d.tasks.iter_mut().find(|t| t.id == id) {
                         t.date = date;
                         t.start_min = Some(start);
                         self.dirty = true;
                     }
                 }
                 Act::TaskHours { id, h } => {
-                    if let Some(t) = self.d.tasks.iter_mut().find(|t| t.id == id) {
+                    if let Some(it) = self.item_mut(id) {
+                        it.hours = h;
+                        self.dirty = true;
+                    } else if let Some(t) = self.d.tasks.iter_mut().find(|t| t.id == id) {
                         t.hours = h;
                         self.dirty = true;
                     }
@@ -247,6 +277,9 @@ impl App {
                     self.fix_sec();
                 }
             }
+        }
+        todo = std::mem::take(&mut self.acts_later);
+        if todo.is_empty() { break; }
         }
     }
     fn move_item(&mut self, id: u64, to: DropT) {
@@ -295,6 +328,31 @@ impl App {
         // đổi việc chung của lịch tuần sang dự án mới nếu chuyển dự án
         self.dirty = true;
     }
+    /// Công việc lịch + đầu việc dự án (theo người phụ trách, mỗi ngày từ Bắt đầu tới Kết thúc) trong khoảng [a, b].
+    fn entries(&self, a: NaiveDate, b: NaiveDate) -> (Vec<Task>, HashSet<u64>) {
+        let mut v: Vec<Task> = self.d.tasks.iter().filter(|t| t.date >= a && t.date <= b).cloned().collect();
+        let mut items = HashSet::new();
+        for p in &self.d.projects {
+            for s in p.sections.iter().filter(|s| s.kind == Kind::List) {
+                for i in &s.items {
+                    let Some(st) = i.start else { continue };
+                    let en = i.end.unwrap_or(st).max(st);
+                    if en < a || st > b { continue; }
+                    items.insert(i.id);
+                    let who: Vec<u64> = if i.assignees.is_empty() { vec![0] } else { i.assignees.clone() };
+                    let mut d = st.max(a);
+                    while d <= en.min(b) {
+                        for w in &who {
+                            v.push(Task { id: i.id, title: i.title.clone(), person: *w, project: p.id, date: d, start_min: i.start_min,
+                                hours: i.hours, status: i.status, note: s.title.clone(), fields: vec![] });
+                        }
+                        d += Duration::days(1);
+                    }
+                }
+            }
+        }
+        (v, items)
+    }
     fn item_drag(&self) -> Option<u64> {
         self.drag.as_ref().filter(|d| d.k == DK::Item).map(|d| d.id)
     }
@@ -339,8 +397,9 @@ impl App {
             let lw = 150.0;
             let cw = ((ui.available_width() - lw) / 7.0).max(140.0);
             let (hh, ch) = (42.0, 42.0);
+            let (ents, items) = self.entries(self.week, self.week + Duration::days(6));
             let tasks_of = |pid: u64, d: NaiveDate| {
-                let mut v: Vec<&Task> = self.d.tasks.iter().filter(|t| t.person == pid && t.date == d).collect();
+                let mut v: Vec<&Task> = ents.iter().filter(|t| t.person == pid && t.date == d).collect();
                 v.sort_by_key(|t| t.start_min.unwrap_or(9999));
                 v
             };
@@ -364,7 +423,7 @@ impl App {
             }
             let mut cells: Vec<(Rect, u64, NaiveDate)> = vec![];
             let mut y = o.y + hh;
-            let dragging = self.drag.as_ref().filter(|d| d.k == DK::Chip).map(|d| d.id);
+            let dragging = self.drag.as_ref().filter(|d| d.k == DK::Chip).map(|d| (d.id, d.from_p, d.from_d));
             let mut ghost: Option<(String, Rgb)> = None;
             for ((pid, name, color), h) in rows.iter().zip(&heights) {
                 let lr = Rect::from_min_size(Pos2::new(o.x, y), Vec2::new(lw, *h));
@@ -389,15 +448,16 @@ impl App {
                         let r = Rect::from_min_size(Pos2::new(cr.min.x + 4.0, cy), Vec2::new(cw - 8.0, ch));
                         cy += ch + 4.0;
                         let pc = self.d.person(t.person).map(|p| p.color).unwrap_or([150, 150, 150]);
-                        let resp = ui.interact(r, Id::new(("chip", t.id)), Sense::click_and_drag());
+                        let resp = ui.interact(r, Id::new(("chip", t.id, t.person, t.date)), Sense::click_and_drag());
+                        let is_item = items.contains(&t.id);
                         let label = format!("{}{}", t.start_min.map(|m| hm(m) + " ").unwrap_or_default(), t.title);
-                        if dragging == Some(t.id) {
+                        if dragging == Some((t.id, t.person, t.date)) {
                             ghost = Some((label.clone(), pc));
                             p.rect_stroke(r, 5.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
                             continue;
                         }
                         if resp.drag_started() {
-                            self.drag = Some(Drag { k: DK::Chip, id: t.id, off: Vec2::ZERO });
+                            self.drag = Some(Drag { k: DK::Chip, id: t.id, off: Vec2::ZERO, from_p: t.person, from_d: t.date });
                         }
                         if resp.clicked() {
                             self.acts.push(Act::EditTask(t.id));
@@ -405,13 +465,18 @@ impl App {
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                         }
-                        let bg = if resp.hovered() { Color32::from_rgb(234, 238, 244) } else { Color32::from_rgb(244, 246, 249) };
+                        let bg = match (is_item, resp.hovered()) {
+                            (true, false) => Color32::from_rgb(236, 242, 253),
+                            (true, true) => Color32::from_rgb(222, 232, 251),
+                            (false, false) => Color32::from_rgb(244, 246, 249),
+                            (false, true) => Color32::from_rgb(234, 238, 244),
+                        };
                         p.rect_filled(r, 5.0, bg);
                         p.rect_filled(Rect::from_min_size(r.min, Vec2::new(4.0, ch)), CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }, c(pc));
                         let done = t.status == Status::Done;
                         let tc = if done { MUT } else { TXT };
                         let pr = self.d.prname(t.project);
-                        let sub = format!("{}{}", if t.hours > 0.0 { format!("{}h  ", t.hours) } else { String::new() }, pr);
+                        let sub = if is_item { format!("{} · {}", pr, t.note) } else { format!("{}{}", if t.hours > 0.0 { format!("{}h  ", t.hours) } else { String::new() }, pr) };
                         let cp = p.with_clip_rect(r.shrink(2.0));
                         let g = cp.layout_no_wrap(label, fp(13.0), tc);
                         let gw = g.size().x;
@@ -444,7 +509,7 @@ impl App {
                 p.line_segment([Pos2::new(o.x, yy), Pos2::new(o.x + total.x, yy)], Stroke::new(1.0, LINE));
             }
             // kéo thả
-            if let (Some(id), Some((label, pc))) = (dragging, ghost) {
+            if let (Some((id, from_p, from_d)), Some((label, pc))) = (dragging, ghost) {
                 let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
                 let over = cells.iter().find(|(r, _, _)| r.contains(pos));
                 if let Some((r, _, _)) = over {
@@ -458,7 +523,7 @@ impl App {
                 if ui.input(|i| !i.pointer.any_down()) {
                     if let Some((_, pid, d)) = over {
                         let copy = ui.input(|i| i.modifiers.ctrl);
-                        self.acts.push(Act::MoveTask { id, person: *pid, date: *d, copy });
+                        self.acts.push(Act::MoveTask { id, person: *pid, date: *d, copy: copy && !items.contains(&id), from_p, from_d });
                     }
                     self.drag = None;
                 }
@@ -531,8 +596,9 @@ impl App {
                 }
             }
             let y_of = |m: u32| top + (m as f32 - (H0 * 60) as f32) / 60.0 * PX;
+            let (ents, _items) = self.entries(self.week, self.week + Duration::days(6));
             for (ci, d) in days.iter().enumerate() {
-                let mut ts: Vec<&Task> = self.d.tasks.iter().filter(|t| t.date == *d && t.start_min.is_some() && (self.cal_person == 0 || t.person == self.cal_person)).collect();
+                let mut ts: Vec<&Task> = ents.iter().filter(|t| t.date == *d && t.start_min.is_some() && (self.cal_person == 0 || t.person == self.cal_person)).collect();
                 ts.sort_by_key(|t| t.start_min);
                 let mut lanes: Vec<u32> = vec![];
                 let mut lane_of = vec![];
@@ -549,7 +615,7 @@ impl App {
                     let s = t.start_min.unwrap();
                     let lw2 = (cw - 6.0) / n;
                     let mut r = Rect::from_min_size(Pos2::new(x0 + 3.0 + lw2 * l as f32, y_of(s)), Vec2::new(lw2 - 2.0, (t.hours.max(0.5) * PX - 2.0).max(18.0)));
-                    if let Some(dr) = self.drag.as_ref().filter(|dr| dr.id == t.id) {
+                    if let Some(dr) = self.drag.as_ref().filter(|dr| dr.id == t.id && dr.from_d == t.date && dr.from_p == t.person) {
                         match dr.k {
                             DK::CalMove => r = r.translate(dr.off),
                             DK::CalResize => r.max.y = (r.max.y + dr.off.y).max(r.min.y + PX / 4.0),
@@ -561,8 +627,8 @@ impl App {
                     if t.status == Status::Done {
                         col = col.gamma_multiply(0.55);
                     }
-                    let body = ui.interact(Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y - 6.0)), Id::new(("ev", t.id)), Sense::click_and_drag());
-                    let rz = ui.interact(Rect::from_min_max(Pos2::new(r.min.x, r.max.y - 6.0), r.max), Id::new(("evrz", t.id)), Sense::drag());
+                    let body = ui.interact(Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y - 6.0)), Id::new(("ev", t.id, t.person, t.date)), Sense::click_and_drag());
+                    let rz = ui.interact(Rect::from_min_max(Pos2::new(r.min.x, r.max.y - 6.0), r.max), Id::new(("evrz", t.id, t.person, t.date)), Sense::drag());
                     if rz.hovered() || rz.dragged() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
                     } else if body.hovered() {
@@ -570,7 +636,7 @@ impl App {
                     }
                     for (resp, k) in [(&body, DK::CalMove), (&rz, DK::CalResize)] {
                         if resp.drag_started() {
-                            self.drag = Some(Drag { k, id: t.id, off: Vec2::ZERO });
+                            self.drag = Some(Drag { k, id: t.id, off: Vec2::ZERO, from_p: t.person, from_d: t.date });
                         }
                         if resp.dragged() {
                             if let Some(dr) = self.drag.as_mut() {
@@ -588,7 +654,7 @@ impl App {
                                     let pos = ui.ctx().pointer_latest_pos().unwrap_or(r.center());
                                     let day = cols.iter().find(|(cr, _)| pos.x >= cr.min.x && pos.x < cr.max.x).map(|(_, d)| *d).unwrap_or(*d);
                                     let _ = dr;
-                                    self.acts.push(Act::TaskTime { id: t.id, date: day, start: m });
+                                    self.acts.push(Act::TaskTime { id: t.id, date: day, start: m, from_d: t.date });
                                 }
                             }
                         }
@@ -596,7 +662,7 @@ impl App {
                     if body.clicked() {
                         self.acts.push(Act::EditTask(t.id));
                     }
-                    let lp = if self.drag.as_ref().map(|d| d.id) == Some(t.id) {
+                    let lp = if self.drag.as_ref().map(|d| (d.id, d.from_d, d.from_p)) == Some((t.id, t.date, t.person)) {
                         ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("evdrag")))
                     } else {
                         p.clone()
@@ -625,7 +691,8 @@ impl App {
                 }
             }
         });
-        let un = self.d.tasks.iter().filter(|t| t.start_min.is_none() && t.date >= self.week && t.date <= self.week + Duration::days(6) && (self.cal_person == 0 || t.person == self.cal_person)).count();
+        let (ents, _) = self.entries(self.week, self.week + Duration::days(6));
+        let un = ents.iter().filter(|t| t.start_min.is_none() && t.date >= self.week && t.date <= self.week + Duration::days(6) && (self.cal_person == 0 || t.person == self.cal_person)).count();
         if un > 0 {
             ui.label(egui::RichText::new(format!("{un} công việc trong tuần chưa đặt giờ — xem ở tab Lịch tuần.")).color(MUT));
         }
@@ -731,7 +798,7 @@ impl App {
                         }
                         for (resp, kk) in [(&body, DK::GMove), (&rz, DK::GResize)] {
                             if resp.drag_started() {
-                                self.drag = Some(Drag { k: kk, id: *id, off: Vec2::ZERO });
+                                self.drag = Some(Drag { k: kk, id: *id, off: Vec2::ZERO, from_p: 0, from_d: td });
                             }
                             if resp.dragged() {
                                 if let Some(dr) = self.drag.as_mut() {
@@ -937,7 +1004,7 @@ impl App {
                     for i in &s.items {
                         let (r, resp) = ui.allocate_exact_size(Vec2::new(180.0, 200.0), Sense::click_and_drag());
                         if resp.drag_started() {
-                            self.drag = Some(Drag { k: DK::Item, id: i.id, off: Vec2::ZERO });
+                            self.drag = Some(Drag { k: DK::Item, id: i.id, off: Vec2::ZERO, from_p: 0, from_d: today() });
                         }
                         if self.item_drag().is_some_and(|d| d != i.id) {
                             self.drops.push((r, DropT::Before(i.id)));
@@ -1020,7 +1087,7 @@ impl App {
                                 self.acts.push(Act::EditItem(i.id));
                             }
                             if tr.drag_started() {
-                                self.drag = Some(Drag { k: DK::Item, id: i.id, off: Vec2::ZERO });
+                                self.drag = Some(Drag { k: DK::Item, id: i.id, off: Vec2::ZERO, from_p: 0, from_d: today() });
                             }
                             if self.item_drag().is_some_and(|d| d != i.id) {
                                 let rr = Rect::from_min_max(Pos2::new(ui.min_rect().min.x, tr.rect.min.y - 4.0), Pos2::new(ui.min_rect().max.x.max(tr.rect.max.x + 600.0), tr.rect.max.y + 4.0));
@@ -1260,7 +1327,7 @@ impl App {
         let mut ok = false;
         let mut del = false;
         let mut extra: Option<Act> = None;
-        let mut to_cal = false;
+        let to_cal = false;
         let people: Vec<(u64, String)> = self.d.people.iter().map(|p| (p.id, p.name.clone())).collect();
         let projs: Vec<(u64, String)> = self.d.projects.iter().map(|p| (p.id, p.name.clone())).collect();
         let is_new = matches!(&ed, Edit::Task { new: true, .. } | Edit::Item { new: true, .. } | Edit::Project { new: true, .. } | Edit::Person { new: true, .. } | Edit::Section { new: true, .. });
@@ -1299,22 +1366,18 @@ impl App {
                         Edit::Item { it, kind, .. } => {
                             row(ui, "Tên", |ui| { ui.add(egui::TextEdit::singleline(&mut it.title).desired_width(380.0)).request_focus_once(ui); });
                             if *kind == Kind::Swatch {
-                                row(ui, "Mã màu / mẫu", |ui| { ui.add(egui::TextEdit::singleline(&mut it.code).hint_text("RAL 7035, NCS, mã hãng...").desired_width(380.0)); });
+                                row(ui, "Mã màu / mẫu", |ui| {
+                                    if ui.add(egui::TextEdit::singleline(&mut it.code).hint_text("RAL 7035, NCS, mã hãng...").desired_width(380.0)).changed() {
+                                        // gõ đúng mã RAL thì tự lấy màu
+                                        let q = it.code.to_lowercase().replace("ral", "").replace(' ', "");
+                                        if q.len() == 4 {
+                                            if let Some((_, rgb, _)) = ral::RAL.iter().find(|(c, _, _)| c[4..] == q) { it.color = Some(*rgb); }
+                                        }
+                                    }
+                                });
                                 row(ui, "Màu", |ui| {
                                     let mut col = it.color.unwrap_or([204, 204, 204]);
                                     if ui.color_edit_button_srgb(&mut col).changed() { it.color = Some(col); }
-                                    egui::ComboBox::from_id_salt("ral").selected_text("Chọn nhanh RAL").height(400.0).show_ui(ui, |ui| {
-                                        for (code, rgb, name) in RAL {
-                                            ui.horizontal(|ui| {
-                                                let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 16.0), Sense::hover());
-                                                ui.painter().rect_filled(r, 2.0, c(rgb));
-                                                if ui.selectable_label(false, format!("{code}  {name}")).clicked() {
-                                                    it.color = Some(rgb);
-                                                    if it.code.is_empty() { it.code = code.into(); }
-                                                }
-                                            });
-                                        }
-                                    });
                                     if it.color.is_some() && ui.small_button("Không màu").clicked() { it.color = None; }
                                 });
                                 row(ui, "Ảnh mẫu", |ui| {
@@ -1336,6 +1399,13 @@ impl App {
                                 row(ui, "Bắt đầu", |ui| opt_date(ui, "is", &mut it.start));
                                 row(ui, "Kết thúc", |ui| opt_date(ui, "ie", &mut it.end));
                                 row(ui, "Tiến độ", |ui| { ui.add(egui::Slider::new(&mut it.progress, 0.0..=100.0).step_by(5.0).suffix(" %")); });
+                                row(ui, "Giờ làm mỗi ngày", |ui| {
+                                    time_combo(ui, &mut it.start_min);
+                                    if it.start_min.is_some() {
+                                        ui.add(egui::DragValue::new(&mut it.hours).range(0.25..=24.0).speed(0.25).suffix(" giờ"));
+                                        if it.hours <= 0.0 { it.hours = 1.0; }
+                                    }
+                                });
                             }
                             row(ui, "Trạng thái", |ui| status_combo(ui, &mut it.status));
                         }
@@ -1363,6 +1433,11 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Nhân sự (tích chọn được nhiều người — mỗi người sẽ có 1 việc trong lịch)").color(MUT));
                         people_picker(ui, "tp", sel, &people);
+                    }
+                    Edit::Item { it, kind: Kind::Swatch, .. } => {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Tìm màu RAL (gõ mã như 7024 hoặc tên tiếng Anh, Enter để chọn màu đầu tiên)").color(MUT));
+                        ral_picker(ui, it);
                     }
                     Edit::Item { it, kind: Kind::List, .. } => {
                         ui.add_space(6.0);
@@ -1409,12 +1484,7 @@ impl App {
                     match &ed {
                         Edit::Task { t, .. } => {
                             if ui.button("Nhân bản sang hôm sau").clicked() {
-                                extra = Some(Act::MoveTask { id: t.id, person: t.person, date: t.date + Duration::days(1), copy: true });
-                            }
-                        }
-                        Edit::Item { it, kind: Kind::List, .. } if !it.assignees.is_empty() => {
-                            if ui.button("Đưa vào lịch tuần").on_hover_text("Tạo công việc trong lịch tuần của người phụ trách").clicked() {
-                                to_cal = true;
+                                extra = Some(Act::MoveTask { id: t.id, person: t.person, date: t.date + Duration::days(1), copy: true, from_p: t.person, from_d: t.date });
                             }
                         }
                         _ => {}
@@ -1626,6 +1696,40 @@ fn people_picker(ui: &mut egui::Ui, id: &str, sel: &mut Vec<u64>, people: &[(u64
         });
         ui.ctx().data_mut(|d| d.insert_temp(key, q));
     });
+}
+fn ral_picker(ui: &mut egui::Ui, it: &mut Item) {
+    let key = Id::new("ral_search");
+    let mut q: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+    let resp = ui.add(egui::TextEdit::singleline(&mut q).hint_text("vd: 7024, 9005, graphite…").desired_width(260.0));
+    let found = ral::search(&q);
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut pick = if enter { found.first().copied() } else { None };
+    egui::Frame::new().stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("ralsa").max_height(190.0).show(ui, |ui| {
+            ui.set_width(500.0);
+            if found.is_empty() {
+                ui.label(egui::RichText::new("Không có mã RAL này").color(MUT));
+            }
+            for (k, e) in found.iter().enumerate() {
+                let (code, rgb, name) = **e;
+                let cur = it.color == Some(rgb) && it.code.eq_ignore_ascii_case(code);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(500.0, 26.0), Sense::click());
+                let p = ui.painter();
+                if cur { p.rect_filled(r, 4.0, PRI2); } else if resp.hovered() || (k == 0 && !q.trim().is_empty()) { p.rect_filled(r, 4.0, Color32::from_rgb(241, 243, 244)); }
+                let sw = Rect::from_min_size(r.min + Vec2::new(4.0, 4.0), Vec2::new(46.0, 18.0));
+                p.rect_filled(sw, 3.0, c(rgb));
+                p.rect_stroke(sw, 3.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+                p.text(r.min + Vec2::new(60.0, 13.0), Align2::LEFT_CENTER, code, fb(13.5), TXT);
+                p.text(r.min + Vec2::new(140.0, 13.0), Align2::LEFT_CENTER, name, fp(13.0), MUT);
+                if resp.clicked() { pick = Some(*e); }
+            }
+        });
+    });
+    if let Some((code, rgb, _)) = pick {
+        it.color = Some(*rgb);
+        it.code = code.to_string();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, q));
 }
 fn status_combo(ui: &mut egui::Ui, s: &mut Status) {
     for st in Status::ALL {

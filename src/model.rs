@@ -65,6 +65,8 @@ pub struct Item {
     pub title: String,
     pub assignee: u64, // cũ: 1 người (giữ để đọc dữ liệu cũ)
     pub assignees: Vec<u64>,
+    pub start_min: Option<u32>, // giờ bắt đầu mỗi ngày (nếu có) → hiện trên Lịch theo giờ
+    pub hours: f32,             // số giờ mỗi ngày
     pub start: Option<NaiveDate>,
     pub end: Option<NaiveDate>,
     pub status: Status,
@@ -280,13 +282,4 @@ pub fn save(d: &Data) -> std::io::Result<()> {
     std::fs::rename(tmp, f)
 }
 
-pub const RAL: [(&str, Rgb, &str); 22] = [
-    ("RAL 1013", [0xe3, 0xd9, 0xc6], "Trắng ngà"), ("RAL 1015", [0xe6, 0xd2, 0xb5], "Ngà nhạt"), ("RAL 1021", [0xf6, 0xb6, 0x00], "Vàng"),
-    ("RAL 2004", [0xe7, 0x5b, 0x12], "Cam"), ("RAL 3000", [0xa7, 0x29, 0x20], "Đỏ"), ("RAL 3020", [0xc1, 0x12, 0x1c], "Đỏ giao thông"),
-    ("RAL 5010", [0x0e, 0x4c, 0x8b], "Xanh dương"), ("RAL 5012", [0x00, 0x89, 0xb6], "Xanh nhạt"), ("RAL 5015", [0x22, 0x71, 0xb3], "Xanh trời"),
-    ("RAL 6005", [0x11, 0x42, 0x32], "Xanh rêu"), ("RAL 6018", [0x61, 0x99, 0x3b], "Xanh lá"), ("RAL 7001", [0x8c, 0x96, 0x9d], "Xám bạc"),
-    ("RAL 7016", [0x38, 0x3e, 0x42], "Xám than"), ("RAL 7024", [0x45, 0x49, 0x4e], "Xám graphite"), ("RAL 7035", [0xcb, 0xd0, 0xcc], "Xám nhạt"),
-    ("RAL 7040", [0x9d, 0xa3, 0xa6], "Xám cửa sổ"), ("RAL 8017", [0x45, 0x30, 0x2b], "Nâu socola"), ("RAL 9002", [0xe7, 0xeb, 0xda], "Trắng xám"),
-    ("RAL 9005", [0x0a, 0x0a, 0x0d], "Đen"), ("RAL 9006", [0xa5, 0xa8, 0xa6], "Nhôm bạc"), ("RAL 9010", [0xf1, 0xed, 0xe1], "Trắng"),
-    ("RAL 9016", [0xf1, 0xf0, 0xea], "Trắng giao thông"),
-];
+
