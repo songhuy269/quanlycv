@@ -486,3 +486,99 @@ pub fn checklist_pdf(d: &Data, path: &Path) -> Result<(), String> {
     let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
     pd.doc.save(&mut std::io::BufWriter::new(f)).map_err(|e| e.to_string())
 }
+
+// ===================== Nhật ký hiện trường =====================
+pub fn site_excel(p: &Project, path: &Path) -> Result<(), String> {
+    use crate::site;
+    let r = || -> Result<(), rust_xlsxwriter::XlsxError> {
+        let mut wb = Workbook::new();
+        let head = Format::new().set_bold().set_background_color(Color::RGB(0x1F4E79)).set_font_color(Color::White)
+            .set_border(FormatBorder::Thin).set_align(FormatAlign::Center).set_text_wrap();
+        let cell = Format::new().set_border(FormatBorder::Thin).set_text_wrap().set_align(FormatAlign::Top);
+        let title = Format::new().set_bold().set_font_size(14);
+        let mut rs: Vec<&site::Report> = p.reports.iter().filter(|r| r.date.is_some()).collect();
+        rs.sort_by_key(|r| r.date);
+        // 1. Nhật ký theo ngày
+        let ws = wb.add_worksheet().set_name("Nhat ky theo ngay")?;
+        ws.write_with_format(0, 0, format!("NHẬT KÝ HIỆN TRƯỜNG — {}", p.name), &title)?;
+        let h = [("Ngày", 11), ("Thời gian", 14), ("Thời tiết", 18), ("Nhân lực", 26), ("Tổng NL", 8), ("Thiết bị", 26), ("Tổng TB", 8),
+            ("Công việc / lũy kế", 50), ("Tổng kết", 30), ("Kế hoạch", 30), ("Vướng mắc / hỏng hóc", 30), ("An toàn", 24)];
+        for (i, (t, w)) in h.iter().enumerate() {
+            ws.write_with_format(2, i as u16, *t, &head)?;
+            ws.set_column_width(i as u16, *w)?;
+        }
+        let fmt = |v: &[site::Count]| v.iter().map(|c| format!("{}{}: {}", if c.sub { "  → " } else { "" }, c.name, c.qty)).collect::<Vec<_>>().join("\n");
+        for (k, r) in rs.iter().enumerate() {
+            let row = 3 + k as u32;
+            let works = r.works.iter().map(|w| {
+                let lk = match (w.done, w.total) { (Some(a), Some(b)) => format!(": lũy kế {a}/{b}"), (Some(a), None) => format!(": lũy kế {a}"), _ => String::new() };
+                format!("- {}{}{}", w.desc, lk, w.pct.map(|p| format!(" ({p:.0}%)")).unwrap_or_default())
+            }).collect::<Vec<_>>().join("\n");
+            let vals = [r.date.unwrap().format("%d/%m/%Y").to_string(), r.time.clone(), r.weather.clone(), fmt(&r.labor)];
+            for (c, v) in vals.iter().enumerate() { ws.write_with_format(row, c as u16, v, &cell)?; }
+            ws.write_with_format(row, 4, r.labor_total() as f64, &cell)?;
+            ws.write_with_format(row, 5, fmt(&r.equip), &cell)?;
+            ws.write_with_format(row, 6, r.equip_total() as f64, &cell)?;
+            for (c, v) in [works, r.summary.clone(), r.plan.clone(), r.all_issues(), r.safety.clone()].iter().enumerate() {
+                ws.write_with_format(row, 7 + c as u16, v, &cell)?;
+            }
+        }
+        ws.set_freeze_panes(3, 1)?;
+        // 2. Nhân lực & thiết bị theo ngày (ma trận)
+        for (sheet, get) in [("Nhan luc theo ngay", 0), ("Thiet bi theo ngay", 1)] {
+            let ws = wb.add_worksheet().set_name(sheet)?;
+            let mut names: Vec<String> = vec![];
+            for r in &rs {
+                for c in if get == 0 { &r.labor } else { &r.equip } {
+                    if !c.sub && !names.contains(&c.name) { names.push(c.name.clone()); }
+                }
+            }
+            ws.write_with_format(0, 0, "Ngày", &head)?;
+            ws.set_column_width(0, 12)?;
+            for (i, n) in names.iter().enumerate() {
+                ws.write_with_format(0, 1 + i as u16, n, &head)?;
+                ws.set_column_width(1 + i as u16, 12)?;
+            }
+            let tc = 1 + names.len() as u16;
+            ws.write_with_format(0, tc, "Tổng", &head)?;
+            for (k, r) in rs.iter().enumerate() {
+                let row = 1 + k as u32;
+                ws.write_with_format(row, 0, r.date.unwrap().format("%d/%m/%Y").to_string(), &cell)?;
+                let v = if get == 0 { &r.labor } else { &r.equip };
+                for (i, n) in names.iter().enumerate() {
+                    let q: f32 = v.iter().filter(|c| !c.sub && &c.name == n).map(|c| c.qty).sum();
+                    if q > 0.0 { ws.write_with_format(row, 1 + i as u16, q as f64, &cell)?; } else { ws.write_with_format(row, 1 + i as u16, "", &cell)?; }
+                }
+                ws.write_with_format(row, tc, if get == 0 { r.labor_total() } else { r.equip_total() } as f64, &cell)?;
+            }
+            let last = rs.len() as u32;
+            if last > 0 {
+                let bold = cell.clone().set_bold();
+                ws.write_with_format(last + 1, 0, "Cộng", &bold)?;
+                for c in 1..=tc {
+                    let col = rust_xlsxwriter::utility::column_number_to_name(c);
+                    ws.write_formula_with_format(last + 1, c, format!("=SUM({col}2:{col}{})", last + 1).as_str(), &bold)?;
+                }
+            }
+            ws.set_freeze_panes(1, 1)?;
+        }
+        // 3. Lũy kế công việc (mới nhất)
+        let ws = wb.add_worksheet().set_name("Luy ke cong viec")?;
+        let agg = site::aggregate(&p.reports, chrono::NaiveDate::MIN, chrono::NaiveDate::MAX);
+        for (i, (t, w)) in [("Công việc", 50), ("Lũy kế", 10), ("Tổng", 10), ("Đạt %", 10), ("Cập nhật", 12)].iter().enumerate() {
+            ws.write_with_format(0, i as u16, *t, &head)?;
+            ws.set_column_width(i as u16, *w)?;
+        }
+        for (k, w) in agg.works.iter().enumerate() {
+            let row = 1 + k as u32;
+            ws.write_with_format(row, 0, &w.desc, &cell)?;
+            match w.done { Some(x) => ws.write_with_format(row, 1, x as f64, &cell)?, None => ws.write_with_format(row, 1, "", &cell)? };
+            match w.total { Some(x) => ws.write_with_format(row, 2, x as f64, &cell)?, None => ws.write_with_format(row, 2, "", &cell)? };
+            match w.pct { Some(x) => ws.write_with_format(row, 3, (x as f64 * 10.0).round() / 10.0, &cell)?, None => ws.write_with_format(row, 3, "", &cell)? };
+            ws.write_with_format(row, 4, w.last.format("%d/%m/%Y").to_string(), &cell)?;
+        }
+        wb.save(path)?;
+        Ok(())
+    };
+    r().map_err(|e| e.to_string())
+}

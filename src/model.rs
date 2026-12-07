@@ -117,10 +117,11 @@ pub struct Project {
     pub progress_date: Option<NaiveDate>,   // ngày cập nhật tiến độ
     pub color: Rgb,
     pub sections: Vec<Section>,
+    pub reports: Vec<crate::site::Report>, // nhật ký hiện trường
 }
 impl Default for Project {
     fn default() -> Self {
-        Project { id: 0, name: String::new(), client: String::new(), progress_note: String::new(), progress_date: None, color: PALETTE[4], sections: vec![] }
+        Project { id: 0, name: String::new(), client: String::new(), progress_note: String::new(), progress_date: None, color: PALETTE[4], sections: vec![], reports: vec![] }
     }
 }
 impl Project {
@@ -181,6 +182,13 @@ impl Data {
         ids.iter().filter_map(|i| self.person(*i)).map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")
     }
     pub fn migrate(&mut self) {
+        for p in &mut self.projects {
+            for r in &mut p.reports {
+                if !r.raw.trim().is_empty() && r.labor.is_empty() && r.works.is_empty() && r.equip.is_empty() {
+                    crate::site::parse_into(r, today().year());
+                }
+            }
+        }
         for i in self.projects.iter_mut().flat_map(|p| p.sections.iter_mut()).flat_map(|s| s.items.iter_mut()) {
             if i.assignees.is_empty() && i.assignee != 0 {
                 i.assignees.push(i.assignee);
@@ -225,7 +233,7 @@ impl Data {
             sw(&mut d, "Diềm mái", "RAL 5015", [0x22, 0x71, 0xb3], "Diềm", vec![]),
         ];
         let pj = d.nid();
-        d.projects.push(Project { id: pj, name: "Nhà xưởng ABC".into(), client: "Công ty ABC".into(), progress_note: String::new(), progress_date: None, color: PALETTE[4], sections: secs });
+        d.projects.push(Project { id: pj, name: "Nhà xưởng ABC".into(), client: "Công ty ABC".into(), progress_note: String::new(), progress_date: None, color: PALETTE[4], sections: secs, reports: vec![] });
         let tasks = [
             ("Vẽ shop cột C1-C6", 0, 0, 8 * 60, 4.0, Status::Done),
             ("Kiểm tra liên kết", 0, 1, 13 * 60 + 30, 3.0, Status::Doing),

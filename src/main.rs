@@ -3,6 +3,7 @@
 mod export;
 mod model;
 mod ral;
+mod site;
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -17,6 +18,7 @@ const MUT: Color32 = Color32::from_rgb(107, 114, 128);
 const TXT: Color32 = Color32::from_rgb(31, 35, 40);
 const PRI: Color32 = Color32::from_rgb(26, 115, 232);
 const OV: u64 = u64::MAX - 1; // tab Tổng quan của dự án
+const SITE: u64 = u64::MAX - 2; // tab Nhật ký hiện trường
 const PRI2: Color32 = Color32::from_rgb(232, 240, 254);
 
 #[derive(PartialEq, Clone, Copy)]
@@ -34,6 +36,7 @@ enum Edit {
     Project { p: Project, new: bool },
     Person { p: Person, new: bool },
     Section { s: Section, new: bool },
+    Report { pj: u64, r: site::Report, new: bool },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,6 +100,8 @@ struct App {
     msg: Option<(String, f64)>,
     gantt_init: HashSet<String>,
     now: f64,
+    site_period: site::Period,
+    site_day: NaiveDate,
     undo: Vec<Data>,
     redo: Vec<Data>,
     snap: Data, // trạng thái đã lưu gần nhất
@@ -147,7 +152,7 @@ impl App {
             let _ = model::save(&d);
         }
         let mut a = App {
-            undo: vec![], redo: vec![], snap: d.clone(), now: 0.0,
+            undo: vec![], redo: vec![], snap: d.clone(), now: 0.0, site_period: site::Period::Week, site_day: today(),
             cur_proj: d.projects.first().map(|p| p.id).unwrap_or(0),
             d, dirty: false, tab: Tab::Week, week: monday(today()), cal_person: 0, cur_sec: u64::MAX,
             edit: None, del_armed: false, drag: None, acts: vec![], tex: HashMap::new(), msg: None, gantt_init: HashSet::new(), drops: vec![], acts_later: vec![],
@@ -163,7 +168,7 @@ impl App {
             self.cur_proj = self.d.projects.first().map(|p| p.id).unwrap_or(0);
         }
         if let Some(p) = self.d.project(self.cur_proj) {
-            if self.cur_sec != 0 && self.cur_sec != OV && !p.sections.iter().any(|s| s.id == self.cur_sec) {
+            if self.cur_sec != 0 && self.cur_sec != OV && self.cur_sec != SITE && !p.sections.iter().any(|s| s.id == self.cur_sec) {
                 self.cur_sec = OV;
             }
         }
@@ -1110,6 +1115,9 @@ impl App {
             if ui.selectable_label(self.cur_sec == OV, egui::RichText::new("Tổng quan").size(15.0).strong()).clicked() {
                 self.cur_sec = OV;
             }
+            if ui.selectable_label(self.cur_sec == SITE, egui::RichText::new(format!("Nhật ký hiện trường ({})", p.reports.len())).size(15.0)).clicked() {
+                self.cur_sec = SITE;
+            }
             for s in &p.sections {
                 let lbl = format!("{} ({})", s.title, s.items.len());
                 let r = ui.selectable_label(self.cur_sec == s.id, egui::RichText::new(lbl).size(15.0));
@@ -1131,6 +1139,10 @@ impl App {
         ui.separator();
         if self.cur_sec == OV {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.project_overview(ui, &p));
+            return;
+        }
+        if self.cur_sec == SITE {
+            self.site_view(ui, &p);
             return;
         }
         if self.cur_sec == 0 {
@@ -1488,6 +1500,225 @@ impl App {
             self.dirty = true;
         }
     }
+    /// Dải ảnh: dán Ctrl+V, chọn ảnh, kéo thả; lưu vào dir
+    fn image_strip(&mut self, ui: &mut egui::Ui, imgs: &mut Vec<String>, dir: &std::path::Path, pasted: Vec<std::sync::Arc<egui::ColorImage>>, dropped: Vec<std::path::PathBuf>, title: &str) {
+        let ctx = ui.ctx().clone();
+        let save_img = |img: &egui::ColorImage| -> Option<String> {
+            let _ = std::fs::create_dir_all(dir);
+            let [w, h] = img.size();
+            let raw: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            let buf = image::RgbaImage::from_raw(w as u32, h as u32, raw)?;
+            let name = format!("anh_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S%3f"));
+            buf.save(dir.join(&name)).ok()?;
+            Some(name)
+        };
+        for im in pasted { if let Some(n) = save_img(&im) { imgs.push(n); } }
+        for f in dropped { if let Some(n) = copy_into(dir, &f) { imgs.push(n); } }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{title} ({})", imgs.len())).color(MUT));
+            if ui.button("Dán ảnh (Ctrl+V)").clicked() {
+                match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
+                    Ok(im) => {
+                        let ci = egui::ColorImage::from_rgba_unmultiplied([im.width, im.height], &im.bytes);
+                        if let Some(n) = save_img(&ci) { imgs.push(n); }
+                    }
+                    Err(_) => self.msg = Some(("Bộ nhớ tạm không có ảnh".into(), self.now + 3.0)),
+                }
+            }
+            if ui.button("Chọn ảnh…").clicked() {
+                if let Some(fs) = rfd::FileDialog::new().add_filter("Ảnh", &["png", "jpg", "jpeg", "bmp", "gif", "webp"]).pick_files() {
+                    for f in fs { if let Some(n) = copy_into(dir, &f) { imgs.push(n); } }
+                }
+            }
+            if ui.button("Mở thư mục").clicked() { let _ = std::fs::create_dir_all(dir); open_path(dir); }
+        });
+        let mut rm = None;
+        ui.horizontal_wrapped(|ui| {
+            for (k, n) in imgs.iter().enumerate() {
+                let path = dir.join(n);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(120.0, 90.0), Sense::click());
+                let p = ui.painter_at(r);
+                p.rect_filled(r, 6.0, Color32::from_rgb(240, 242, 245));
+                if let Some(t) = self.texture_at(&ctx, &path) {
+                    let sz = t.size_vec2();
+                    let k2 = (r.width() / sz.x).min(r.height() / sz.y);
+                    p.image(t.id(), Rect::from_center_size(r.center(), sz * k2), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                p.rect_stroke(r, 6.0, Stroke::new(1.0, if resp.hovered() { PRI } else { LINE }), StrokeKind::Inside);
+                let xr = Rect::from_min_size(Pos2::new(r.max.x - 22.0, r.min.y + 2.0), Vec2::splat(20.0));
+                let xresp = ui.interact(xr, Id::new(("rmi", title, k)), Sense::click());
+                p.rect_filled(xr, 10.0, Color32::from_black_alpha(140));
+                p.text(xr.center(), Align2::CENTER_CENTER, "x", fb(12.0), Color32::WHITE);
+                if xresp.clicked() { rm = Some(k); } else if resp.on_hover_text("Bấm để mở ảnh").clicked() { open_path(&path); }
+            }
+        });
+        if let Some(k) = rm { imgs.remove(k); }
+    }
+
+    // ================= Nhật ký hiện trường =================
+    fn site_view(&mut self, ui: &mut egui::Ui, p: &Project) {
+        use site::Period;
+        let red = Color32::from_rgb(217, 48, 37);
+        let (a, b) = self.site_period.range(self.site_day);
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(egui::RichText::new("+ Dán báo cáo mới").color(Color32::WHITE)).fill(PRI)).clicked() {
+                self.open(Edit::Report { pj: p.id, r: site::Report::default(), new: true });
+            }
+            ui.add_space(16.0);
+            for (k, n) in [(Period::Day, "Ngày"), (Period::Week, "Tuần"), (Period::Month, "Tháng"), (Period::All, "Toàn bộ")] {
+                ui.selectable_value(&mut self.site_period, k, n);
+            }
+            if self.site_period != Period::All {
+                let step = match self.site_period { Period::Day => 1, Period::Week => 7, _ => 0 };
+                if ui.button("‹").clicked() {
+                    self.site_day = if step > 0 { self.site_day - Duration::days(step) } else { a - Duration::days(1) };
+                }
+                ui.add(date_btn(&mut self.site_day, "siteday"));
+                if ui.button("›").clicked() {
+                    self.site_day = if step > 0 { self.site_day + Duration::days(step) } else { b + Duration::days(1) };
+                }
+                let lbl = match self.site_period {
+                    Period::Day => a.format("%d/%m/%Y").to_string(),
+                    Period::Month => format!("Tháng {}/{}", a.month(), a.year()),
+                    _ => format!("{} – {}", dm(a), b.format("%d/%m/%Y")),
+                };
+                ui.label(egui::RichText::new(lbl).font(fb(16.0)));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Xuất Excel nhật ký").clicked() {
+                    let name = format!("Nhat_ky_hien_truong_{}.xlsx", project_code(&p.name));
+                    if let Some(path) = rfd::FileDialog::new().add_filter("XLSX", &["xlsx"]).set_file_name(&name).save_file() {
+                        match export::site_excel(p, &path) {
+                            Ok(_) => { self.msg = Some((format!("Đã xuất: {}", path.display()), self.now + 3.0)); open_path(&path); }
+                            Err(e) => self.msg = Some((format!("Lỗi xuất file: {e}"), self.now + 4.0)),
+                        }
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let agg = site::aggregate(&p.reports, a, b);
+        ui.horizontal_top(|ui| {
+            // danh sách báo cáo
+            egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                ui.set_width(290.0);
+                ui.vertical(|ui| {
+                ui.label(egui::RichText::new(format!("Báo cáo đã nhập ({})", p.reports.len())).font(fb(14.0)));
+                egui::ScrollArea::vertical().id_salt("replist").max_height(ui.available_height().max(500.0)).show(ui, |ui| { ui.vertical(|ui| {
+                    let mut rs: Vec<&site::Report> = p.reports.iter().collect();
+                    rs.sort_by_key(|r| std::cmp::Reverse(r.date));
+                    if rs.is_empty() { ui.label(egui::RichText::new("Chưa có báo cáo. Bấm \"+ Dán báo cáo mới\".").color(MUT)); }
+                    for r in rs {
+                        let inp = r.date.is_some_and(|d| d >= a && d <= b);
+                        let (rr, resp) = ui.allocate_exact_size(Vec2::new(274.0, 46.0), Sense::click());
+                        let pa = ui.painter();
+                        pa.rect_filled(rr, 6.0, if resp.hovered() { Color32::from_rgb(234, 238, 244) } else if inp { PRI2 } else { Color32::TRANSPARENT });
+                        let d = r.date.map(|d| format!("{} {}", DOW[d.weekday().num_days_from_monday() as usize], d.format("%d/%m/%Y"))).unwrap_or("(chưa có ngày)".into());
+                        pa.text(rr.min + Vec2::new(8.0, 6.0), Align2::LEFT_TOP, d, fb(13.5), TXT);
+                        pa.text(rr.min + Vec2::new(8.0, 26.0), Align2::LEFT_TOP, format!("{} người · {} thiết bị · {} công việc", r.labor_total(), r.equip_total(), r.works.len()), fp(12.0), MUT);
+                        if !r.all_issues().is_empty() { pa.text(rr.right_top() + Vec2::new(-8.0, 6.0), Align2::RIGHT_TOP, "vướng mắc", fp(11.5), red); }
+                        if !r.imgs.is_empty() { pa.text(rr.right_top() + Vec2::new(-8.0, 26.0), Align2::RIGHT_TOP, format!("{} ảnh", r.imgs.len()), fp(11.5), MUT); }
+                        if resp.clicked() { self.open(Edit::Report { pj: p.id, r: r.clone(), new: false }); }
+                    }
+                }); });
+                });
+            });
+            // tổng hợp
+            egui::ScrollArea::vertical().id_salt("siteagg").auto_shrink([false, false]).show(ui, |ui| { ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    for (lbl, v, col) in [("Số ngày có báo cáo", agg.days.to_string(), TXT), ("Tổng nhân công (người·ngày)", format!("{}", agg.labor_total), PRI),
+                        ("Tổng ca máy / thiết bị", format!("{}", agg.equip_total), PRI), ("Vướng mắc", agg.issues.len().to_string(), if agg.issues.is_empty() { MUT } else { red })] {
+                        card(ui, 140.0, |ui| { ui.label(egui::RichText::new(lbl).color(MUT)); ui.label(egui::RichText::new(v).font(fb(22.0)).color(col)); });
+                    }
+                    if agg.days > 1 {
+                        card(ui, 140.0, |ui| { ui.label(egui::RichText::new("Nhân công TB / ngày").color(MUT)); ui.label(egui::RichText::new(format!("{:.1}", agg.labor_total / agg.days as f32)).font(fb(22.0))); });
+                    }
+                });
+                if agg.days == 0 {
+                    ui.label(egui::RichText::new("Không có báo cáo trong khoảng thời gian này.").color(MUT));
+                    return;
+                }
+                let one = agg.days == 1;
+                ui.add_space(6.0);
+                ui.horizontal_top(|ui| {
+                    for (title, rows) in [("Nhân lực", &agg.labor), ("Thiết bị, máy móc", &agg.equip)] {
+                        egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                            ui.set_min_width(330.0);
+                            ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(title).font(fb(15.0)));
+                            egui::Grid::new(("ag", title)).striped(true).spacing([24.0, 5.0]).show(ui, |ui| {
+                                ui.label(egui::RichText::new("Tên").strong());
+                                ui.label(egui::RichText::new(if one { "Số lượng" } else { "Tổng (×ngày)" }).strong());
+                                if !one { ui.label(egui::RichText::new("Cao nhất/ngày").strong()); }
+                                ui.end_row();
+                                for (n, tot, mx) in rows {
+                                    ui.label(egui::RichText::new(n).color(if n.starts_with(' ') { MUT } else { TXT }));
+                                    ui.label(format!("{tot}"));
+                                    if !one { ui.label(format!("{mx}")); }
+                                    ui.end_row();
+                                }
+                            });
+                            });
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Công việc & lũy kế").font(fb(15.0)));
+                    egui::Grid::new("agw").striped(true).spacing([20.0, 6.0]).show(ui, |ui| {
+                        for h in ["Công việc", "Lũy kế", "Tổng", "Đạt", if one { "" } else { "Tăng trong kỳ" }, "Cập nhật"] { ui.label(egui::RichText::new(h).strong()); }
+                        ui.end_row();
+                        for w in &agg.works {
+                            ui.label(&w.desc);
+                            ui.label(w.done.map(|x| format!("{x}")).unwrap_or("—".into()));
+                            ui.label(w.total.map(|x| format!("{x}")).unwrap_or("—".into()));
+                            match w.pct {
+                                Some(pc) => { ui.add(egui::ProgressBar::new(pc / 100.0).desired_width(110.0).text(format!("{pc:.0}%"))); }
+                                None => { ui.label("—"); }
+                            }
+                            if one { ui.label(""); } else { ui.label(egui::RichText::new(w.gain.map(|g| format!("+{g}")).unwrap_or("—".into())).color(c(Status::Done.color())).strong()); }
+                            ui.label(egui::RichText::new(dm(w.last)).color(MUT));
+                            ui.end_row();
+                        }
+                    });
+                });
+                if !agg.issues.is_empty() {
+                    ui.add_space(6.0);
+                    egui::Frame::new().fill(Color32::from_rgb(254, 242, 242)).stroke(Stroke::new(1.0, Color32::from_rgb(248, 200, 200))).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(egui::RichText::new("Vướng mắc, khó khăn, hỏng hóc").font(fb(15.0)).color(red));
+                        for (d, t) in &agg.issues {
+                            ui.horizontal_top(|ui| {
+                                ui.label(egui::RichText::new(d.format("%d/%m").to_string()).strong());
+                                ui.add(egui::Label::new(t).wrap_mode(egui::TextWrapMode::Wrap));
+                            });
+                        }
+                    });
+                }
+                // theo từng ngày
+                ui.add_space(6.0);
+                egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Chi tiết theo ngày").font(fb(15.0)));
+                    let mut rs: Vec<&site::Report> = p.reports.iter().filter(|r| r.date.is_some_and(|d| d >= a && d <= b)).collect();
+                    rs.sort_by_key(|r| r.date);
+                    egui::Grid::new("agd").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
+                        for h in ["Ngày", "Thời tiết", "Nhân lực", "Thiết bị", "Tổng kết", "Kế hoạch"] { ui.label(egui::RichText::new(h).strong()); }
+                        ui.end_row();
+                        for r in rs {
+                            ui.label(r.date.map(|d| d.format("%d/%m").to_string()).unwrap_or_default());
+                            ui.label(&r.weather);
+                            ui.label(format!("{}", r.labor_total()));
+                            ui.label(format!("{}", r.equip_total()));
+                            ui.scope(|ui| { ui.set_max_width(320.0); ui.add(egui::Label::new(&r.summary).wrap_mode(egui::TextWrapMode::Wrap)); });
+                            ui.scope(|ui| { ui.set_max_width(320.0); ui.add(egui::Label::new(egui::RichText::new(&r.plan).color(MUT)).wrap_mode(egui::TextWrapMode::Wrap)); });
+                            ui.end_row();
+                        }
+                    });
+                });
+            }); });
+        });
+    }
     fn quick_add(&mut self, p: &Project) {
         let Some(sec) = p.sections.iter().find(|s| s.kind == Kind::List) else { return };
         let it = Item { start: Some(today()), end: Some(today() + Duration::days(3)), ..Default::default() };
@@ -1579,6 +1810,7 @@ impl App {
             Edit::Project { .. } => "Dự án",
             Edit::Person { .. } => "Nhân sự",
             Edit::Section { .. } => "Hạng mục",
+            Edit::Report { .. } => "Báo cáo hiện trường",
         };
         let mut close = false;
         let mut ok = false;
@@ -1591,12 +1823,16 @@ impl App {
             Edit::Item { sec, kind: Kind::List, .. } => self.d.projects.iter().find(|p| p.sections.iter().any(|s| s.id == *sec)).map(|p| result_dir(&p.name)),
             _ => None,
         };
-        let pasted: Vec<std::sync::Arc<egui::ColorImage>> = if res_dir.is_some() {
+        let rep_dir: Option<std::path::PathBuf> = match &ed {
+            Edit::Report { pj, .. } => self.d.project(*pj).map(|p| result_dir(&p.name).join("Nhat ky hien truong")),
+            _ => None,
+        };
+        let pasted: Vec<std::sync::Arc<egui::ColorImage>> = if res_dir.is_some() || rep_dir.is_some() {
             ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::PasteImage(im) = e { Some(im.clone()) } else { None }).collect())
         } else { vec![] };
-        let dropped: Vec<std::path::PathBuf> = if res_dir.is_some() { ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()) } else { vec![] };
+        let dropped: Vec<std::path::PathBuf> = if res_dir.is_some() || rep_dir.is_some() { ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()) } else { vec![] };
         let cur_secs: Vec<(u64, String)> = self.d.project(self.cur_proj).map(|p| p.sections.iter().filter(|s| s.kind == Kind::List).map(|s| (s.id, s.title.clone())).collect()).unwrap_or_default();
-        let is_new = matches!(&ed, Edit::Task { new: true, .. } | Edit::Item { new: true, .. } | Edit::Project { new: true, .. } | Edit::Person { new: true, .. } | Edit::Section { new: true, .. });
+        let is_new = matches!(&ed, Edit::Report { new: true, .. } | Edit::Task { new: true, .. } | Edit::Item { new: true, .. } | Edit::Project { new: true, .. } | Edit::Person { new: true, .. } | Edit::Section { new: true, .. });
 
         // nền mờ
         egui::Area::new(Id::new("mask")).order(egui::Order::Middle).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
@@ -1612,6 +1848,14 @@ impl App {
                 ui.set_width(540.0);
                 egui::Grid::new("edgrid").num_columns(2).spacing([12.0, 8.0]).min_col_width(110.0).show(ui, |ui| {
                     match &mut ed {
+                        Edit::Report { r, .. } => {
+                            row(ui, "Ngày báo cáo", |ui| {
+                                opt_date(ui, "rpd", &mut r.date);
+                                if r.date.is_none() {
+                                    ui.label(egui::RichText::new("(tự đọc từ nội dung)").color(MUT));
+                                }
+                            });
+                        }
                         Edit::Task { t, repeat, new, .. } => {
                             row(ui, "Tên công việc", |ui| { ui.add(egui::TextEdit::singleline(&mut t.title).desired_width(380.0)).request_focus_once(ui); });
                             row(ui, "Dự án", |ui| combo(ui, "tpj", &mut t.project, &projs, "— Việc chung —"));
@@ -1705,6 +1949,36 @@ impl App {
                     }
                 });
                 match &mut ed {
+                    Edit::Report { r, .. } => {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("Nội dung báo cáo — dán nguyên văn từ Zalo / Teams (Ctrl+V)").color(MUT));
+                        ui.add(egui::TextEdit::multiline(&mut r.raw).desired_rows(14).desired_width(f32::INFINITY)
+                            .hint_text("BÁO CÁO CV: Ngày 7/12/2026\n1: Nhân lực:\n- CHT : 01\n- Công nhân: 14\n2: Thiết bị, máy móc:\n- Xe cẩu 15 tấn : 01\n4: công việc:\n- Lắp đặt lam trục 35→36 : lũy kế 8/20 đạt 5%\n…"));
+                        // xem trước kết quả đọc
+                        let mut pv = r.clone();
+                        site::parse_into(&mut pv, today().year());
+                        egui::Frame::new().fill(Color32::from_rgb(244, 248, 255)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new("Phần mềm đọc được:").font(fb(13.5)));
+                            ui.label(format!("Ngày: {}   ·   Thời gian: {}   ·   Thời tiết: {}", pv.date.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or("(chưa thấy — chọn ngày ở trên)".into()), pv.time, pv.weather));
+                            let fmt = |v: &[site::Count]| v.iter().map(|c| format!("{}{} {}", if c.sub { "→ " } else { "" }, c.name, c.qty)).collect::<Vec<_>>().join(", ");
+                            ui.label(format!("Nhân lực ({} người): {}", pv.labor_total(), fmt(&pv.labor)));
+                            ui.label(format!("Thiết bị ({}): {}", pv.equip_total(), fmt(&pv.equip)));
+                            ui.label(format!("Công việc: {} dòng", pv.works.len()));
+                            for w in &pv.works {
+                                let lk = match (w.done, w.total) { (Some(a), Some(b)) => format!("  — lũy kế {a}/{b}"), (Some(a), None) => format!("  — lũy kế {a}"), _ => String::new() };
+                                ui.label(egui::RichText::new(format!("   • {}{}{}", w.desc, lk, w.pct.map(|p| format!(" ({p:.0}%)")).unwrap_or_default())).color(TXT));
+                            }
+                            if !pv.plan.is_empty() { ui.label(format!("Kế hoạch: {}", pv.plan.replace('\n', " / "))); }
+                            if !pv.issues_auto.is_empty() { ui.label(egui::RichText::new(format!("Vướng mắc trong báo cáo: {}", pv.issues_auto)).color(Color32::from_rgb(217, 48, 37))); }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Vướng mắc, khó khăn, hỏng hóc (ghi thêm)").color(MUT));
+                        ui.add(egui::TextEdit::multiline(&mut r.issues).desired_rows(3).desired_width(f32::INFINITY).hint_text("vd: Xe cẩu 15T hỏng thủy lực, chờ sửa; thiếu bulong M16…"));
+                        if let Some(dir) = &rep_dir {
+                            self.image_strip(ui, &mut r.imgs, dir, pasted.clone(), dropped.clone(), "Ảnh hiện trường");
+                        }
+                    }
                     Edit::Task { sel, .. } => {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Nhân sự (tích chọn được nhiều người — mỗi người sẽ có 1 việc trong lịch)").color(MUT));
@@ -1788,6 +2062,7 @@ impl App {
                     for t in &mut self.d.tasks { if t.person == p.id { t.person = 0; } }
                 }
                 Edit::Section { s, .. } => { for p in &mut self.d.projects { p.sections.retain(|x| x.id != s.id); } }
+                Edit::Report { pj, r, .. } => { if let Some(p) = self.d.projects.iter_mut().find(|p| p.id == *pj) { p.reports.retain(|x| x.id != r.id); } }
             }
             self.dirty = true;
             self.fix_sec();
@@ -1857,6 +2132,18 @@ impl App {
                     if p.name.trim().is_empty() { p.name = "(không tên)".into(); }
                     if new { p.id = self.d.nid(); self.d.people.push(p); }
                     else if let Some(x) = self.d.people.iter_mut().find(|x| x.id == p.id) { *x = p; }
+                }
+                Edit::Report { pj, mut r, new } => {
+                    site::parse_into(&mut r, today().year());
+                    if new { r.id = self.d.nid(); }
+                    if let Some(d) = r.date { self.site_day = d; }
+                    if let Some(p) = self.d.projects.iter_mut().find(|p| p.id == pj) {
+                        match p.reports.iter_mut().find(|x| x.id == r.id) {
+                            Some(x) => *x = r,
+                            None => p.reports.push(r),
+                        }
+                        p.reports.sort_by_key(|x| x.date);
+                    }
                 }
                 Edit::Section { mut s, new } => {
                     if s.title.trim().is_empty() { s.title = "Hạng mục mới".into(); }
@@ -2292,6 +2579,9 @@ fn main() -> eframe::Result {
         let _ = export::pdf(&d, monday(today()), &dir.join("BaoCao.pdf"));
         if let Err(e) = export::checklist_excel(&d, &dir.join("Checklist.xlsx")) { eprintln!("{e}"); }
         if let Err(e) = export::checklist_pdf(&d, &dir.join("Checklist.pdf")) { eprintln!("{e}"); }
+        for p in d.projects.iter().filter(|p| !p.reports.is_empty()) {
+            if let Err(e) = export::site_excel(p, &dir.join(format!("NhatKy_{}.xlsx", project_code(&p.name)))) { eprintln!("{e}"); }
+        }
         return Ok(());
     }
     let icon = {
