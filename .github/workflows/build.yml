@@ -15,7 +15,7 @@ jobs:
       - run: |
           mkdir QuanLyCongViec
           copy target\release\quanly-congviec.exe QuanLyCongViec\QuanLyCongViec.exe
-          copy HUONG_DAN.md QuanLyCongViec\
+          copy README.md QuanLyCongViec\HUONG_DAN.md
           Compress-Archive QuanLyCongViec QuanLyCongViec-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
