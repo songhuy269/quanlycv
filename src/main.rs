@@ -30,7 +30,7 @@ enum Tab {
 
 enum Edit {
     Task { t: Task, new: bool, repeat: u8, sel: Vec<u64> },
-    Item { sec: u64, it: Item, new: bool, kind: Kind },
+    Item { sec: u64, it: Item, new: bool, kind: Kind, quick: bool },
     Project { p: Project, new: bool },
     Person { p: Person, new: bool },
     Section { s: Section, new: bool },
@@ -63,6 +63,7 @@ enum Act {
     EditItem(u64),
     ShiftItem { id: u64, ds: i64, de: i64 },
     GoProject(u64),
+    DoneItem(u64),
     MoveItem { id: u64, to: DropT },
 }
 
@@ -95,6 +96,7 @@ struct App {
     tex: HashMap<String, Option<egui::TextureHandle>>,
     msg: Option<(String, f64)>,
     gantt_init: HashSet<String>,
+    now: f64,
     undo: Vec<Data>,
     redo: Vec<Data>,
     snap: Data, // trạng thái đã lưu gần nhất
@@ -145,7 +147,7 @@ impl App {
             let _ = model::save(&d);
         }
         let mut a = App {
-            undo: vec![], redo: vec![], snap: d.clone(),
+            undo: vec![], redo: vec![], snap: d.clone(), now: 0.0,
             cur_proj: d.projects.first().map(|p| p.id).unwrap_or(0),
             d, dirty: false, tab: Tab::Week, week: monday(today()), cal_person: 0, cur_sec: u64::MAX,
             edit: None, del_armed: false, drag: None, acts: vec![], tex: HashMap::new(), msg: None, gantt_init: HashSet::new(), drops: vec![], acts_later: vec![],
@@ -263,7 +265,7 @@ impl App {
                 Act::EditItem(id) => {
                     if let Some((sec, kind)) = self.item_loc(id) {
                         let it = self.item_mut(id).unwrap().clone();
-                        self.open(Edit::Item { sec, it, new: false, kind });
+                        self.open(Edit::Item { sec, it, new: false, kind, quick: false });
                     }
                 }
                 Act::ShiftItem { id, ds, de } => {
@@ -279,6 +281,15 @@ impl App {
                     }
                 }
                 Act::MoveItem { id, to } => self.move_item(id, to),
+                Act::DoneItem(id) => {
+                    if let Some(i) = self.item_mut(id) {
+                        i.status = Status::Done;
+                        i.progress = 100.0;
+                        let t = i.title.clone();
+                        self.dirty = true;
+                        self.msg = Some((format!("Đã hoàn thành: {t}  (Ctrl+Z để hoàn tác)"), self.now + 4.0));
+                    }
+                }
                 Act::GoProject(id) => {
                     self.cur_proj = id;
                     self.cur_sec = u64::MAX;
@@ -1255,14 +1266,24 @@ impl App {
         let mut focus: Vec<&(&Section, &Item)> = all.iter().filter(|(s, i)| s.kind == Kind::List && i.status != Status::Done).collect();
         focus.sort_by_key(|(_, i)| (!late(i), i.end.unwrap_or(NaiveDate::MAX)));
         ui.add_space(10.0);
-        ui.label(egui::RichText::new(format!("Việc chưa hoàn thành ({})", focus.len())).font(fb(16.0)));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("Việc chưa hoàn thành ({})", focus.len())).font(fb(16.0)));
+            ui.add_space(10.0);
+            if ui.add(egui::Button::new(egui::RichText::new("+ Thêm nhanh nhiệm vụ").color(Color32::WHITE)).fill(PRI)).clicked() {
+                self.quick_add(p);
+            }
+        });
         egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
             egui::Grid::new(("pov", p.id)).striped(true).spacing([18.0, 8.0]).show(ui, |ui| {
-                for h in ["Khâu", "Đầu việc", "Phụ trách", "Kết thúc", "Trạng thái", "Tiến độ", "Ghi chú"] {
+                for h in ["Xong", "Khâu", "Đầu việc", "Phụ trách", "Kết thúc", "Trạng thái", "Tiến độ", "Ghi chú"] {
                     ui.label(egui::RichText::new(h).font(fb(13.5)));
                 }
                 ui.end_row();
                 for (s, i) in focus {
+                    let mut done = false;
+                    if ui.checkbox(&mut done, "").on_hover_text("Tích để đánh dấu hoàn thành").changed() && done {
+                        self.acts.push(Act::DoneItem(i.id));
+                    }
                     ui.label(egui::RichText::new(&s.title).color(MUT));
                     if ui.link(&i.title).clicked() {
                         self.acts.push(Act::EditItem(i.id));
@@ -1272,8 +1293,8 @@ impl App {
                     ui.label(egui::RichText::new(i.status.vn()).color(c(i.status.color())));
                     ui.add(egui::ProgressBar::new(i.pct() / 100.0).desired_width(100.0).text(format!("{:.0}%", i.pct())));
                     ui.scope(|ui| {
-                        ui.set_min_width(360.0);
-                        ui.set_max_width(460.0);
+                        ui.set_min_width(240.0);
+                        ui.set_max_width(ui.available_width().clamp(240.0, 460.0));
                         ui.add(egui::Label::new(egui::RichText::new(&i.note).color(MUT)).wrap_mode(egui::TextWrapMode::Wrap));
                     });
                     ui.end_row();
@@ -1281,13 +1302,18 @@ impl App {
             });
         });
     }
+    fn quick_add(&mut self, p: &Project) {
+        let Some(sec) = p.sections.iter().find(|s| s.kind == Kind::List) else { return };
+        let it = Item { start: Some(today()), end: Some(today() + Duration::days(3)), ..Default::default() };
+        self.open(Edit::Item { sec: sec.id, it, new: true, kind: Kind::List, quick: true });
+    }
     fn new_item(&mut self, s: &Section) {
         let it = if s.kind == Kind::Swatch {
             Item { color: Some([204, 204, 204]), ..Default::default() }
         } else {
             Item { start: Some(today()), end: Some(today() + Duration::days(3)), ..Default::default() }
         };
-        self.open(Edit::Item { sec: s.id, it, new: true, kind: s.kind });
+        self.open(Edit::Item { sec: s.id, it, new: true, kind: s.kind, quick: false });
     }
     fn move_sec(&mut self, d: i32) {
         let cs = self.cur_sec;
@@ -1362,6 +1388,7 @@ impl App {
         let title = match &ed {
             Edit::Task { new, .. } => if *new { "Công việc mới" } else { "Công việc" },
             Edit::Item { kind: Kind::Swatch, .. } => "Mẫu vật liệu / màu",
+            Edit::Item { quick: true, .. } => "Thêm nhanh nhiệm vụ",
             Edit::Item { .. } => "Đầu việc",
             Edit::Project { .. } => "Dự án",
             Edit::Person { .. } => "Nhân sự",
@@ -1374,6 +1401,7 @@ impl App {
         let to_cal = false;
         let people: Vec<(u64, String)> = self.d.people.iter().map(|p| (p.id, p.name.clone())).collect();
         let projs: Vec<(u64, String)> = self.d.projects.iter().map(|p| (p.id, p.name.clone())).collect();
+        let cur_secs: Vec<(u64, String)> = self.d.project(self.cur_proj).map(|p| p.sections.iter().filter(|s| s.kind == Kind::List).map(|s| (s.id, s.title.clone())).collect()).unwrap_or_default();
         let is_new = matches!(&ed, Edit::Task { new: true, .. } | Edit::Item { new: true, .. } | Edit::Project { new: true, .. } | Edit::Person { new: true, .. } | Edit::Section { new: true, .. });
 
         // nền mờ
@@ -1407,7 +1435,17 @@ impl App {
                                 });
                             }
                         }
-                        Edit::Item { it, kind, .. } => {
+                        Edit::Item { it, kind, sec, quick, .. } => {
+                            if *quick {
+                                row(ui, "Thuộc khâu", |ui| {
+                                    let cur = cur_secs.iter().find(|(i, _)| i == sec).map(|(_, t)| t.clone()).unwrap_or_default();
+                                    egui::ComboBox::from_id_salt("qsec").width(300.0).selected_text(cur).show_ui(ui, |ui| {
+                                        for (i, t) in &cur_secs {
+                                            ui.selectable_value(sec, *i, t);
+                                        }
+                                    });
+                                });
+                            }
                             row(ui, "Tên", |ui| { ui.add(egui::TextEdit::singleline(&mut it.title).desired_width(380.0)).request_focus_once(ui); });
                             if *kind == Kind::Swatch {
                                 row(ui, "Mã màu / mẫu", |ui| {
@@ -1586,7 +1624,7 @@ impl App {
                         *x = t;
                     }
                 }
-                Edit::Item { sec, mut it, new, kind } => {
+                Edit::Item { sec, mut it, new, kind, .. } => {
                     if it.title.trim().is_empty() { it.title = "(không tên)".into(); }
                     it.assignee = it.assignees.first().copied().unwrap_or(0);
                     if kind == Kind::List {
@@ -1860,6 +1898,7 @@ impl FocusOnce for egui::Response {
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
+        self.now = ctx.input(|i| i.time);
         if self.edit.is_none() {
             ctx.data_mut(|d| d.remove::<bool>(Id::new("focus_once")));
             if !ctx.egui_wants_keyboard_input() {
@@ -1899,13 +1938,6 @@ impl eframe::App for App {
                     let can_u = !self.undo.is_empty();
                     if ui.add_enabled(can_u, egui::Button::new("Hoàn tác")).on_hover_text(format!("Ctrl+Z — còn {} bước", self.undo.len())).clicked() { self.undo_redo(ctx, false); }
                     ui.separator();
-                    let now = ctx.input(|i| i.time);
-                    if let Some((m, until)) = &self.msg {
-                        if now < *until {
-                            ui.label(egui::RichText::new(m).color(Color32::from_rgb(24, 128, 56)));
-                            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-                        }
-                    }
                 });
             });
         });
@@ -2001,6 +2033,17 @@ impl eframe::App for App {
             }
         }
         self.drops.clear();
+        // thông báo nổi ở cuối màn hình
+        if let Some((m, until)) = self.msg.clone() {
+            if self.now < until {
+                egui::Area::new(Id::new("toast")).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, [0.0, -24.0]).interactable(false).show(ctx, |ui| {
+                    egui::Frame::new().fill(Color32::from_rgb(50, 50, 50)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+                        ui.label(egui::RichText::new(m).color(Color32::WHITE).size(14.5));
+                    });
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            }
+        }
         if self.edit.is_some() {
             self.acts.clear();
         }
