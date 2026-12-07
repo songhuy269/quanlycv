@@ -243,13 +243,13 @@ impl App {
 
     // ================= Thanh điều hướng tuần =================
     fn week_nav(&mut self, ui: &mut egui::Ui) {
-        if ui.button("◀").clicked() {
+        if ui.button("‹ Tuần trước").clicked() {
             self.week -= Duration::days(7);
         }
         if ui.button("Hôm nay").clicked() {
             self.week = monday(today());
         }
-        if ui.button("▶").clicked() {
+        if ui.button("Tuần sau ›").clicked() {
             self.week += Duration::days(7);
         }
         let e = self.week + Duration::days(6);
@@ -365,7 +365,7 @@ impl App {
                     }
                     if hrs > 0.0 {
                         let warn = hrs > 8.0;
-                        p.text(cr.right_bottom() - Vec2::new(6.0, 4.0), Align2::RIGHT_BOTTOM, format!("{}h{}", hrs, if warn { " ⚠" } else { "" }), fp(11.0), if warn { Color32::from_rgb(217, 48, 37) } else { MUT });
+                        p.text(cr.right_bottom() - Vec2::new(6.0, 4.0), Align2::RIGHT_BOTTOM, format!("{}h{}", hrs, if warn { " (quá tải)" } else { "" }), fp(11.0), if warn { Color32::from_rgb(217, 48, 37) } else { MUT });
                     }
                 }
                 y += h;
@@ -697,7 +697,7 @@ impl App {
                         p.rect_filled(Rect::from_min_size(br.min, Vec2::new(br.width() * pct / 100.0, br.height())), 4.0, Color32::from_black_alpha(55));
                         p.with_clip_rect(br.shrink(1.0)).text(br.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, format!("{:.0}% · {}", pct, it.title), fp(11.5), Color32::WHITE);
                         if it.status != Status::Done && e < td {
-                            p.text(br.right_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, "⚠ trễ", fp(11.0), Color32::from_rgb(217, 48, 37));
+                            p.text(br.right_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, "trễ hạn", fp(11.0), Color32::from_rgb(217, 48, 37));
                         }
                         body.on_hover_text(format!("{}\n{} → {}\n{} · {:.0}%", it.title, dmo(it.start), dmo(it.end), it.status.vn(), pct));
                     }
@@ -753,7 +753,7 @@ impl App {
                     .filter(|(_, i)| i.end.map(|e| e < td).unwrap_or(false) && i.status != Status::Done)
                     .map(|(p, i)| (i.id, i.title.clone(), p.name.clone(), i.end.unwrap())).collect();
                 card(ui, 400.0, |ui| {
-                    ui.label(egui::RichText::new(format!("⚠ Đầu việc trễ hạn ({})", late.len())).font(fb(15.0)));
+                    ui.label(egui::RichText::new(format!("Đầu việc trễ hạn ({})", late.len())).font(fb(15.0)));
                     if late.is_empty() { ui.label(egui::RichText::new("Không có").color(MUT)); }
                     for (id, t, p, e) in &late {
                         ui.horizontal(|ui| {
@@ -765,7 +765,7 @@ impl App {
                 let todays: Vec<(u64, String, String)> = self.d.tasks.iter().filter(|t| t.date == td)
                     .map(|t| (t.id, t.title.clone(), format!("{} {}", self.d.pname(t.person), t.start_min.map(hm).unwrap_or_default()))).collect();
                 card(ui, 400.0, |ui| {
-                    ui.label(egui::RichText::new(format!("📅 Hôm nay ({})", todays.len())).font(fb(15.0)));
+                    ui.label(egui::RichText::new(format!("Hôm nay ({})", todays.len())).font(fb(15.0)));
                     if todays.is_empty() { ui.label(egui::RichText::new("Không có").color(MUT)); }
                     for (id, t, s) in &todays {
                         ui.horizontal(|ui| {
@@ -804,7 +804,7 @@ impl App {
                 if ui.button("+ Hạng mục").clicked() {
                     self.open(Edit::Section { s: Section { title: String::new(), ..Default::default() }, new: true });
                 }
-                if ui.button("⚙ Sửa dự án").clicked() {
+                if ui.button("Sửa dự án").clicked() {
                     self.open(Edit::Project { p: p.clone(), new: false });
                 }
             });
@@ -816,7 +816,7 @@ impl App {
                     self.cur_sec = s.id;
                 }
             }
-            if ui.selectable_label(self.cur_sec == 0, egui::RichText::new("📊 Tiến độ").size(15.0)).clicked() {
+            if ui.selectable_label(self.cur_sec == 0, egui::RichText::new("Tiến độ (Gantt)").size(15.0)).clicked() {
                 self.cur_sec = 0;
             }
         });
@@ -844,10 +844,10 @@ impl App {
                 if ui.button("Sửa / xóa hạng mục").clicked() {
                     self.open(Edit::Section { s: s.clone(), new: false });
                 }
-                if ui.button("▶").on_hover_text("Chuyển hạng mục sang phải").clicked() {
+                if ui.button("Sang phải ›").on_hover_text("Chuyển hạng mục sang phải").clicked() {
                     self.move_sec(1);
                 }
-                if ui.button("◀").on_hover_text("Chuyển hạng mục sang trái").clicked() {
+                if ui.button("‹ Sang trái").on_hover_text("Chuyển hạng mục sang trái").clicked() {
                     self.move_sec(-1);
                 }
             });
@@ -883,7 +883,7 @@ impl App {
                         cp.text(Pos2::new(r.min.x + 10.0, y), Align2::LEFT_TOP, format!("{}{}", i.code, hex), fp(12.5), MUT);
                         y += 18.0;
                         if !i.location.is_empty() {
-                            cp.text(Pos2::new(r.min.x + 10.0, y), Align2::LEFT_TOP, format!("📍 {}", i.location), fp(12.0), TXT);
+                            cp.text(Pos2::new(r.min.x + 10.0, y), Align2::LEFT_TOP, format!("Vị trí: {}", i.location), fp(12.0), TXT);
                             y += 16.0;
                         }
                         for f in &i.fields {
@@ -943,7 +943,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.label(dmo(i.end));
                                 if i.end.map(|e| e < td).unwrap_or(false) && i.status != Status::Done {
-                                    ui.label(egui::RichText::new("⚠ trễ").color(Color32::from_rgb(217, 48, 37)));
+                                    ui.label(egui::RichText::new("trễ hạn").color(Color32::from_rgb(217, 48, 37)));
                                 }
                             });
                             ui.label(egui::RichText::new(i.status.vn()).color(c(i.status.color())).strong());
@@ -998,18 +998,24 @@ impl App {
         let e = self.week + Duration::days(6);
         egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
             egui::Grid::new("ppl").striped(true).spacing([24.0, 10.0]).show(ui, |ui| {
-                for h in ["", "Họ tên", "Vai trò", "Việc tuần này", "Giờ tuần này", "Đầu việc dự án đang giữ", ""] {
+                for h in ["Thứ tự", "", "Họ tên", "Vai trò", "Việc tuần này", "Giờ tuần này", "Đầu việc dự án đang giữ", ""] {
                     ui.label(egui::RichText::new(h).font(fb(13.5)));
                 }
                 ui.end_row();
-                for p in self.d.people.clone() {
+                let n = self.d.people.len();
+                let mut mv: Option<(usize, usize)> = None;
+                for (idx, p) in self.d.people.clone().into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(idx > 0, egui::Button::new("Lên").small()).on_hover_text("Lên trên").clicked() { mv = Some((idx, idx - 1)); }
+                        if ui.add_enabled(idx + 1 < n, egui::Button::new("Xuống").small()).on_hover_text("Xuống dưới").clicked() { mv = Some((idx, idx + 1)); }
+                    });
                     let ts: Vec<&Task> = self.d.tasks.iter().filter(|t| t.person == p.id && t.date >= self.week && t.date <= e).collect();
                     let its = self.d.projects.iter().flat_map(|x| &x.sections).flat_map(|s| &s.items).filter(|i| i.assignee == p.id && i.status != Status::Done).count();
                     dot(ui, p.color);
                     ui.label(egui::RichText::new(&p.name).strong());
                     ui.label(&p.role);
                     ui.label(format!("{} ({} xong)", ts.len(), ts.iter().filter(|t| t.status == Status::Done).count()));
-                    ui.label(format!("{}h", ts.iter().map(|t| t.hours).sum::<f32>()));
+                    ui.label(format!("{}h", ts.iter().map(|t| t.hours).sum::<f32>() + 0.0));
                     ui.label(its.to_string());
                     ui.horizontal(|ui| {
                         if ui.small_button("Sửa").clicked() {
@@ -1022,8 +1028,13 @@ impl App {
                     });
                     ui.end_row();
                 }
+                if let Some((a, b)) = mv {
+                    self.d.people.swap(a, b);
+                    self.dirty = true;
+                }
             });
         });
+        ui.label(egui::RichText::new("Thứ tự ở đây là thứ tự hàng trong Lịch tuần, danh sách chọn người và báo cáo.").color(MUT));
     }
 
     // ================= Hộp thoại sửa =================
@@ -1100,7 +1111,7 @@ impl App {
                                     if it.color.is_some() && ui.small_button("Không màu").clicked() { it.color = None; }
                                 });
                                 row(ui, "Ảnh mẫu", |ui| {
-                                    if ui.button("📁 Chọn ảnh…").clicked() {
+                                    if ui.button("Chọn ảnh…").clicked() {
                                         if let Some(f) = rfd::FileDialog::new().add_filter("Ảnh", &["jpg", "jpeg", "png"]).pick_file() {
                                             let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_lowercase();
                                             let name = format!("{}_{}.{}", it.id.max(1), chrono::Local::now().timestamp(), ext);
@@ -1154,7 +1165,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut f.k).hint_text("Tên trường").desired_width(170.0));
                             ui.add(egui::TextEdit::singleline(&mut f.v).hint_text("Giá trị").desired_width(300.0));
-                            if ui.small_button("✕").clicked() { rm = Some(k); }
+                            if ui.small_button("x").clicked() { rm = Some(k); }
                         });
                     }
                     if let Some(k) = rm { fs.remove(k); }
@@ -1172,7 +1183,7 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 if !is_new {
-                    let txt = if self.del_armed { "Bấm lần nữa để XÓA" } else { "🗑 Xóa" };
+                    let txt = if self.del_armed { "Bấm lần nữa để XÓA" } else { "Xóa" };
                     if ui.add(egui::Button::new(egui::RichText::new(txt).color(Color32::from_rgb(197, 34, 31)))).clicked() {
                         if self.del_armed { del = true; } else { self.del_armed = true; }
                     }
@@ -1183,7 +1194,7 @@ impl App {
                             }
                         }
                         Edit::Item { it, kind: Kind::List, .. } if it.assignee != 0 => {
-                            if ui.button("📅 Đưa vào lịch").on_hover_text("Tạo công việc trong lịch tuần của người phụ trách").clicked() {
+                            if ui.button("Đưa vào lịch tuần").on_hover_text("Tạo công việc trong lịch tuần của người phụ trách").clicked() {
                                 to_cal = true;
                             }
                         }
@@ -1319,6 +1330,17 @@ fn dot(ui: &mut egui::Ui, col: Rgb) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 5.0, c(col));
 }
+fn logo(ui: &mut egui::Ui, sz: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(sz), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, sz * 0.2, PRI);
+    let top = Rect::from_min_max(r.min, Pos2::new(r.max.x, r.min.y + sz * 0.3));
+    p.rect_filled(top, CornerRadius { nw: (sz * 0.2) as u8, ne: (sz * 0.2) as u8, sw: 0, se: 0 }, Color32::from_rgb(21, 87, 176));
+    let w = Stroke::new(sz * 0.1, Color32::WHITE);
+    let c0 = r.min + Vec2::new(sz * 0.27, sz * 0.62);
+    p.line_segment([c0, c0 + Vec2::new(sz * 0.15, sz * 0.14)], w);
+    p.line_segment([c0 + Vec2::new(sz * 0.15, sz * 0.14), c0 + Vec2::new(sz * 0.47, sz * -0.18)], w);
+}
 fn card(ui: &mut egui::Ui, w: f32, f: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
         ui.set_width(w);
@@ -1406,7 +1428,8 @@ impl eframe::App for App {
         }
         egui::Panel::top("top").frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(egui::Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, LINE))).show_inside(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("▦ Quản lý công việc").font(fb(18.0)).color(PRI));
+                logo(ui, 26.0);
+                ui.label(egui::RichText::new("Quản lý công việc").font(fb(18.0)).color(PRI));
                 ui.add_space(16.0);
                 for (t, n) in [(Tab::Overview, "Tổng quan"), (Tab::Projects, "Dự án"), (Tab::Week, "Lịch tuần nhân sự"), (Tab::Calendar, "Lịch theo giờ"), (Tab::People, "Nhân sự")] {
                     let on = self.tab == t;
@@ -1418,8 +1441,8 @@ impl eframe::App for App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("🖨 Xuất PDF").clicked() { self.do_export(ctx, true); }
-                    if ui.button("⬇ Xuất Excel").clicked() { self.do_export(ctx, false); }
+                    if ui.button("Xuất PDF").clicked() { self.do_export(ctx, true); }
+                    if ui.button("Xuất Excel").clicked() { self.do_export(ctx, false); }
                     let now = ctx.input(|i| i.time);
                     if let Some((m, until)) = &self.msg {
                         if now < *until {
@@ -1498,16 +1521,8 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let icon = {
-        let mut px = vec![0u8; 32 * 32 * 4];
-        for y in 0..32 {
-            for x in 0..32 {
-                let i = (y * 32 + x) * 4;
-                let border = x < 2 || y < 2 || x > 29 || y > 29 || y == 10 || x == 11 || x == 21;
-                let (r, g, b) = if border { (26, 115, 232) } else { (255, 255, 255) };
-                px[i..i + 4].copy_from_slice(&[r, g, b, 255]);
-            }
-        }
-        egui::IconData { rgba: px, width: 32, height: 32 }
+        let img = image::load_from_memory(include_bytes!("../assets/icon128.png")).unwrap().to_rgba8();
+        egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
     };
     log("Mở cửa sổ (OpenGL)");
     let opts = eframe::NativeOptions {

@@ -256,7 +256,7 @@ pub fn pdf(d: &Data, week: chrono::NaiveDate, path: &Path) -> Result<(), String>
         let mut ts: Vec<&Task> = d.tasks.iter().filter(|t| t.person == per.id && t.date >= week && t.date <= we).collect();
         if ts.is_empty() { continue; }
         ts.sort_by_key(|t| (t.date, t.start_min));
-        let hrs: f32 = ts.iter().map(|t| t.hours).sum();
+        let hrs: f32 = ts.iter().map(|t| t.hours).sum::<f32>() + 0.0;
         pd.need(16.0);
         pd.y += 3.0;
         pd.text(&format!("{} — {} giờ", per.name, hrs), 10.0, M, pd.y, true);
