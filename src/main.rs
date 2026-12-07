@@ -108,6 +108,7 @@ fn fp(s: f32) -> FontId {
 
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
+        log("Tạo cửa sổ OK");
         setup_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(egui::Visuals::light());
         cc.egui_ctx.all_styles_mut(|s| {
@@ -1473,7 +1474,21 @@ impl eframe::App for App {
     }
 }
 
+fn log(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(model::data_dir().join("nhat_ky_loi.txt")) {
+        let _ = writeln!(f, "[{}] {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), msg);
+    }
+}
+
 fn main() -> eframe::Result {
+    std::panic::set_hook(Box::new(|info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        log(&format!("PANIC: {info}\n{bt}"));
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Quản lý công việc - lỗi")
+            .set_description(format!("Ứng dụng gặp lỗi:\n{info}\n\nChi tiết lưu trong nhat_ky_loi.txt")).show();
+    }));
+    log("Khởi động");
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 3 && args[1] == "--xuat" {
         let d = model::load();
@@ -1500,6 +1515,7 @@ fn main() -> eframe::Result {
     };
     let r = eframe::run_native("Quản lý công việc", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));
     if let Err(e) = &r {
+        log(&format!("run_native lỗi: {e:?}"));
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("Quản lý công việc - lỗi khởi động")
