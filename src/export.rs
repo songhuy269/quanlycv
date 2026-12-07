@@ -29,7 +29,7 @@ pub fn excel(d: &Data, path: &Path) -> Result<(), String> {
         for p in &d.projects {
             for s in p.sections.iter().filter(|s| s.kind == Kind::List) {
                 for i in &s.items {
-                    let v = [p.name.clone(), s.title.clone(), i.title.clone(), d.pname(i.assignee), dmo(i.start), dmo(i.end), i.status.vn().into()];
+                    let v = [p.name.clone(), s.title.clone(), i.title.clone(), d.names(&i.assignees), dmo(i.start), dmo(i.end), i.status.vn().into()];
                     for (c, t) in v.iter().enumerate() {
                         ws.write_with_format(r, c as u16, t, &cell)?;
                     }
@@ -242,7 +242,7 @@ pub fn pdf(d: &Data, week: chrono::NaiveDate, path: &Path) -> Result<(), String>
             } else {
                 let rows: Vec<_> = s.items.iter().enumerate().map(|(n, i)| {
                     let late = i.end.map(|e| e < td && i.status != Status::Done).unwrap_or(false);
-                    (vec![(n + 1).to_string(), i.title.clone(), d.pname(i.assignee), dmo(i.start), dmo(i.end),
+                    (vec![(n + 1).to_string(), i.title.clone(), d.names(&i.assignees), dmo(i.start), dmo(i.end),
                         format!("{}{}", i.status.vn(), if late { " (TRỄ)" } else { "" }), format!("{:.0}", i.pct()), ftxt(&i.fields), i.note.clone()], None)
                 }).collect();
                 pd.table(&[("#", 8.0), ("Đầu việc", 62.0), ("Phụ trách", 28.0), ("Bắt đầu", 20.0), ("Kết thúc", 20.0), ("Trạng thái", 26.0), ("%", 10.0), ("Thông tin thêm", 50.0), ("Ghi chú", 49.0)], &rows);

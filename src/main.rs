@@ -28,7 +28,7 @@ enum Tab {
 }
 
 enum Edit {
-    Task { t: Task, new: bool, repeat: u8 },
+    Task { t: Task, new: bool, repeat: u8, sel: Vec<u64> },
     Item { sec: u64, it: Item, new: bool, kind: Kind },
     Project { p: Project, new: bool },
     Person { p: Person, new: bool },
@@ -186,12 +186,12 @@ impl App {
             match a {
                 Act::EditTask(id) => {
                     if let Some(t) = self.d.tasks.iter().find(|t| t.id == id) {
-                        self.open(Edit::Task { t: t.clone(), new: false, repeat: 0 });
+                        self.open(Edit::Task { sel: if t.person != 0 { vec![t.person] } else { vec![] }, t: t.clone(), new: false, repeat: 0 });
                     }
                 }
                 Act::NewTask(p, d, s) => {
                     let t = Task { person: p, date: d, start_min: s, hours: if s.is_some() { 1.0 } else { 0.0 }, ..Default::default() };
-                    self.open(Edit::Task { t, new: true, repeat: 0 });
+                    self.open(Edit::Task { sel: if t.person != 0 { vec![t.person] } else { vec![] }, t, new: true, repeat: 0 });
                 }
                 Act::MoveTask { id, person, date, copy } => {
                     if let Some(i) = self.d.tasks.iter().position(|t| t.id == id) {
@@ -844,7 +844,7 @@ impl App {
                 rows.push(GRow::Group(p.name.clone()));
                 for s in p.sections.iter().filter(|s| s.kind == Kind::List) {
                     for i in &s.items {
-                        rows.push(GRow::Item { id: i.id, label: format!("{} › {}", s.title, i.title), color: p.color, sub: self.d.pname(i.assignee) });
+                        rows.push(GRow::Item { id: i.id, label: format!("{} › {}", s.title, i.title), color: p.color, sub: self.d.names(&i.assignees) });
                     }
                 }
             }
@@ -903,8 +903,8 @@ impl App {
             for s in p.sections.iter().filter(|s| s.kind == Kind::List) {
                 rows.push(GRow::Group(s.title.clone()));
                 for i in &s.items {
-                    let pc = self.d.person(i.assignee).map(|x| x.color).unwrap_or(p.color);
-                    rows.push(GRow::Item { id: i.id, label: i.title.clone(), color: pc, sub: self.d.pname(i.assignee) });
+                    let pc = i.assignees.first().and_then(|a| self.d.person(*a)).map(|x| x.color).unwrap_or(p.color);
+                    rows.push(GRow::Item { id: i.id, label: i.title.clone(), color: pc, sub: self.d.names(&i.assignees) });
                 }
             }
             ui.label(egui::RichText::new("Kéo thanh để dời ngày · kéo mép phải để kéo dài / rút ngắn · bấm để sửa").color(MUT));
@@ -1030,9 +1030,15 @@ impl App {
                                 }
                             }
                             ui.horizontal(|ui| {
-                                if let Some(pp) = self.d.person(i.assignee) {
-                                    dot(ui, pp.color);
-                                    ui.label(&pp.name);
+                                let ps: Vec<&Person> = i.assignees.iter().filter_map(|a| self.d.person(*a)).collect();
+                                if !ps.is_empty() {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    let n = ps.len();
+                                    for (k, pp) in ps.into_iter().enumerate() {
+                                        dot(ui, pp.color);
+                                        ui.label(if k + 1 < n { format!("{},", pp.name) } else { pp.name.clone() });
+                                        ui.add_space(4.0);
+                                    }
                                 } else {
                                     ui.label(egui::RichText::new("—").color(MUT));
                                 }
@@ -1116,7 +1122,7 @@ impl App {
                         if nl > 0 {
                             ui.label(egui::RichText::new(format!("{nl} việc trễ hạn")).color(red).strong());
                         }
-                        let mut ppl: Vec<String> = s.items.iter().filter(|i| i.assignee != 0).map(|i| self.d.pname(i.assignee)).collect();
+                        let mut ppl: Vec<String> = s.items.iter().flat_map(|i| i.assignees.iter()).map(|a| self.d.pname(*a)).filter(|n| !n.is_empty()).collect();
                         ppl.sort();
                         ppl.dedup();
                         if !ppl.is_empty() {
@@ -1155,7 +1161,7 @@ impl App {
                     if ui.link(&i.title).clicked() {
                         self.acts.push(Act::EditItem(i.id));
                     }
-                    ui.label(self.d.pname(i.assignee));
+                    ui.label(self.d.names(&i.assignees));
                     ui.label(egui::RichText::new(format!("{}{}", dmo(i.end), if late(i) { "  (trễ)" } else { "" })).color(if late(i) { red } else { TXT }));
                     ui.label(egui::RichText::new(i.status.vn()).color(c(i.status.color())));
                     ui.add(egui::ProgressBar::new(i.pct() / 100.0).desired_width(100.0).text(format!("{:.0}%", i.pct())));
@@ -1212,7 +1218,7 @@ impl App {
                         if ui.add_enabled(idx + 1 < n, egui::Button::new("Xuống").small()).on_hover_text("Xuống dưới").clicked() { mv = Some((idx, idx + 1)); }
                     });
                     let ts: Vec<&Task> = self.d.tasks.iter().filter(|t| t.person == p.id && t.date >= self.week && t.date <= e).collect();
-                    let its = self.d.projects.iter().flat_map(|x| &x.sections).flat_map(|s| &s.items).filter(|i| i.assignee == p.id && i.status != Status::Done).count();
+                    let its = self.d.projects.iter().flat_map(|x| &x.sections).flat_map(|s| &s.items).filter(|i| i.assignees.contains(&p.id) && i.status != Status::Done).count();
                     dot(ui, p.color);
                     ui.label(egui::RichText::new(&p.name).strong());
                     ui.label(&p.role);
@@ -1273,9 +1279,8 @@ impl App {
                 ui.set_width(540.0);
                 egui::Grid::new("edgrid").num_columns(2).spacing([12.0, 8.0]).min_col_width(110.0).show(ui, |ui| {
                     match &mut ed {
-                        Edit::Task { t, repeat, new } => {
+                        Edit::Task { t, repeat, new, .. } => {
                             row(ui, "Tên công việc", |ui| { ui.add(egui::TextEdit::singleline(&mut t.title).desired_width(380.0)).request_focus_once(ui); });
-                            row(ui, "Nhân sự", |ui| combo(ui, "tp", &mut t.person, &people, "— Chưa giao —"));
                             row(ui, "Dự án", |ui| combo(ui, "tpj", &mut t.project, &projs, "— Việc chung —"));
                             row(ui, "Ngày", |ui| { ui.add(date_btn(&mut t.date, "td")); });
                             row(ui, "Giờ bắt đầu", |ui| time_combo(ui, &mut t.start_min));
@@ -1328,7 +1333,6 @@ impl App {
                                 });
                                 row(ui, "Vị trí sử dụng", |ui| { ui.add(egui::TextEdit::singleline(&mut it.location).desired_width(380.0)); });
                             } else {
-                                row(ui, "Phụ trách", |ui| combo(ui, "ia", &mut it.assignee, &people, "— Chưa giao —"));
                                 row(ui, "Bắt đầu", |ui| opt_date(ui, "is", &mut it.start));
                                 row(ui, "Kết thúc", |ui| opt_date(ui, "ie", &mut it.end));
                                 row(ui, "Tiến độ", |ui| { ui.add(egui::Slider::new(&mut it.progress, 0.0..=100.0).step_by(5.0).suffix(" %")); });
@@ -1354,6 +1358,19 @@ impl App {
                         }
                     }
                 });
+                match &mut ed {
+                    Edit::Task { sel, .. } => {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Nhân sự (tích chọn được nhiều người — mỗi người sẽ có 1 việc trong lịch)").color(MUT));
+                        people_picker(ui, "tp", sel, &people);
+                    }
+                    Edit::Item { it, kind: Kind::List, .. } => {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Phụ trách (tích chọn được nhiều người)").color(MUT));
+                        people_picker(ui, "ia", &mut it.assignees, &people);
+                    }
+                    _ => {}
+                }
                 let (fields, note) = match &mut ed {
                     Edit::Task { t, .. } => (Some(&mut t.fields), Some(&mut t.note)),
                     Edit::Item { it, .. } => (Some(&mut it.fields), Some(&mut it.note)),
@@ -1395,7 +1412,7 @@ impl App {
                                 extra = Some(Act::MoveTask { id: t.id, person: t.person, date: t.date + Duration::days(1), copy: true });
                             }
                         }
-                        Edit::Item { it, kind: Kind::List, .. } if it.assignee != 0 => {
+                        Edit::Item { it, kind: Kind::List, .. } if !it.assignees.is_empty() => {
                             if ui.button("Đưa vào lịch tuần").on_hover_text("Tạo công việc trong lịch tuần của người phụ trách").clicked() {
                                 to_cal = true;
                             }
@@ -1429,8 +1446,13 @@ impl App {
         }
         if ok || to_cal {
             match ed {
-                Edit::Task { mut t, new, repeat } => {
+                Edit::Task { mut t, new, repeat, sel } => {
                     if t.title.trim().is_empty() { t.title = "(không tên)".into(); }
+                    t.person = sel.first().copied().unwrap_or(0);
+                    for who in sel.iter().skip(1) {
+                        let id = self.d.nid();
+                        self.d.tasks.push(Task { id, person: *who, ..t.clone() });
+                    }
                     if new {
                         t.id = self.d.nid();
                         let base = t.clone();
@@ -1452,14 +1474,14 @@ impl App {
                 }
                 Edit::Item { sec, mut it, new, kind } => {
                     if it.title.trim().is_empty() { it.title = "(không tên)".into(); }
+                    it.assignee = it.assignees.first().copied().unwrap_or(0);
                     if kind == Kind::List {
                         if let (Some(s), Some(e)) = (it.start, it.end) { if e < s { it.end = Some(s); } }
                         if it.status == Status::Done { it.progress = 100.0; }
                     }
                     if to_cal {
                         let pj = self.d.projects.iter().find(|p| p.sections.iter().any(|s| s.id == sec)).map(|p| p.id).unwrap_or(0);
-                        let id = self.d.nid();
-                        self.d.tasks.push(Task { id, title: it.title.clone(), person: it.assignee, project: pj, date: it.start.unwrap_or(today()), start_min: Some(8 * 60), hours: 4.0, ..Default::default() });
+                        for who in it.assignees.clone() { let id = self.d.nid(); self.d.tasks.push(Task { id, title: it.title.clone(), person: who, project: pj, date: it.start.unwrap_or(today()), start_min: Some(8 * 60), hours: 4.0, ..Default::default() }); }
                         self.toast(ctx, "Đã thêm vào lịch tuần");
                     }
                     self.tex.remove(&it.img);
@@ -1569,6 +1591,42 @@ fn combo(ui: &mut egui::Ui, id: &str, v: &mut u64, items: &[(u64, String)], none
         }
     });
 }
+fn fold_vn(s: &str) -> String {
+    const SRC: &str = "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ";
+    const DST: &str = "aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd";
+    s.to_lowercase().chars().map(|c| SRC.chars().position(|x| x == c).and_then(|i| DST.chars().nth(i)).unwrap_or(c)).collect()
+}
+/// Chọn nhiều nhân sự: ô tìm theo tên (gõ không dấu được) + danh sách ô tích.
+fn people_picker(ui: &mut egui::Ui, id: &str, sel: &mut Vec<u64>, people: &[(u64, String)]) {
+    ui.vertical(|ui| {
+        let key = Id::new(("pp_search", id));
+        let mut q: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut q).hint_text("Tìm theo tên…").desired_width(220.0));
+            if !sel.is_empty() {
+                ui.label(egui::RichText::new(format!("Đã chọn {}", sel.len())).color(PRI));
+                if ui.small_button("Bỏ chọn hết").clicked() { sel.clear(); }
+            }
+        });
+        let fq = fold_vn(q.trim());
+        egui::Frame::new().stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("pp", id)).max_height(170.0).show(ui, |ui| {
+                ui.set_width(360.0);
+                // người đã chọn lên đầu
+                let mut list: Vec<&(u64, String)> = people.iter().filter(|(_, n)| fq.is_empty() || fold_vn(n).contains(&fq)).collect();
+                list.sort_by_key(|(i, _)| !sel.contains(i));
+                if list.is_empty() { ui.label(egui::RichText::new("Không tìm thấy").color(MUT)); }
+                for (pid, name) in list {
+                    let mut on = sel.contains(pid);
+                    if ui.checkbox(&mut on, name).changed() {
+                        if on { sel.push(*pid); } else { sel.retain(|x| x != pid); }
+                    }
+                }
+            });
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(key, q));
+    });
+}
 fn status_combo(ui: &mut egui::Ui, s: &mut Status) {
     for st in Status::ALL {
         ui.selectable_value(s, st, egui::RichText::new(st.vn()).color(c(st.color())));
@@ -1601,7 +1659,7 @@ fn date_btn<'a>(d: &'a mut NaiveDate, id: &'a str) -> DateBtn<'a> {
 impl egui::Widget for DateBtn<'_> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let mut j = jiff::civil::date(self.0.year() as i16, self.0.month() as i8, self.0.day() as i8);
-        let r = ui.add(egui_extras::DatePickerButton::new(&mut j).id_salt(self.1).format("%d/%m/%Y"));
+        let r = ui.add(egui_extras::DatePickerButton::new(&mut j).id_salt(self.1).format("%d/%m/%Y").show_icon(false));
         if let Some(n) = NaiveDate::from_ymd_opt(j.year() as i32, j.month() as u32, j.day() as u32) {
             *self.0 = n;
         }

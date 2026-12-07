@@ -63,7 +63,8 @@ impl Default for Person {
 pub struct Item {
     pub id: u64,
     pub title: String,
-    pub assignee: u64, // 0 = chưa giao
+    pub assignee: u64, // cũ: 1 người (giữ để đọc dữ liệu cũ)
+    pub assignees: Vec<u64>,
     pub start: Option<NaiveDate>,
     pub end: Option<NaiveDate>,
     pub status: Status,
@@ -167,6 +168,17 @@ impl Data {
     pub fn pname(&self, id: u64) -> String {
         self.person(id).map(|p| p.name.clone()).unwrap_or_default()
     }
+    pub fn names(&self, ids: &[u64]) -> String {
+        ids.iter().filter_map(|i| self.person(*i)).map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")
+    }
+    pub fn migrate(&mut self) {
+        for i in self.projects.iter_mut().flat_map(|p| p.sections.iter_mut()).flat_map(|s| s.items.iter_mut()) {
+            if i.assignees.is_empty() && i.assignee != 0 {
+                i.assignees.push(i.assignee);
+            }
+            i.assignee = i.assignees.first().copied().unwrap_or(0);
+        }
+    }
     pub fn prname(&self, id: u64) -> String {
         self.project(id).map(|p| p.name.clone()).unwrap_or_default()
     }
@@ -189,7 +201,7 @@ impl Data {
         }
         let mut secs = d.default_sections();
         let it = |d: &mut Data, t: &str, a: u64, s: i64, e: i64, st: Status, pg: f32| Item {
-            id: d.nid(), title: t.into(), assignee: a, start: Some(wk + Duration::days(s)), end: Some(wk + Duration::days(e)),
+            id: d.nid(), title: t.into(), assignee: a, assignees: vec![a], start: Some(wk + Duration::days(s)), end: Some(wk + Duration::days(e)),
             status: st, progress: pg, ..Default::default()
         };
         secs[0].items = vec![it(&mut d, "Shop kết cấu thép khung chính", pids[0], 0, 6, Status::Doing, 40.0), it(&mut d, "Shop xà gồ, giằng", pids[2], 4, 10, Status::Todo, 0.0)];
@@ -249,7 +261,7 @@ pub fn img_dir() -> PathBuf {
 
 pub fn load() -> Data {
     match std::fs::read_to_string(data_file()) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+        Ok(s) => serde_json::from_str::<Data>(&s).map(|mut d| { d.migrate(); d }).unwrap_or_else(|e| {
             let bad = data_dir().join("du_lieu_congviec_LOI.json");
             let _ = std::fs::copy(data_file(), bad);
             eprintln!("Lỗi đọc dữ liệu: {e}");
